@@ -138,6 +138,25 @@ final class Workspace: ObservableObject {
         objectWillChange.send()
         buffers[path] = Buffer(text: value, baseline: value, revision: (buffers[path]?.revision ?? 0) + 1)
     }
+    func history(_ path: [String]) async throws -> [URL] { try await disk.history(path) }
+
+    func restoreVersion(_ url: URL, path: [String]) async throws {
+        edit(path, text: try await disk.version(url, path: path))
+    }
+
+    func refreshOpenFiles() async throws {
+        for path in tabs {
+            guard let current = buffers[path], !current.dirty else { continue }
+            let saved = try await disk.read(path)
+            guard let latest = buffers[path], !latest.dirty, latest.revision == current.revision,
+                  !saved.utf8.elementsEqual(latest.baseline.utf8) else { continue }
+            var refreshed = Buffer(text: saved, baseline: saved, revision: current.revision + 1)
+            refreshed.selection = NSRange(location: min(latest.selection.location, saved.utf16.count), length: 0)
+            objectWillChange.send()
+            buffers[path] = refreshed
+        }
+    }
+
     func search(_ query: String, content: Bool) async throws -> [SearchHit] {
         guard let project else { return [] }
         return try await disk.search(project: project, query: query, content: content)

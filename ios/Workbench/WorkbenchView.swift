@@ -24,6 +24,7 @@ struct WorkbenchView: View {
     @State private var searching = false
     @State private var searchError: String?
     @Environment(\.scenePhase) private var phase
+    @State private var versions: [URL] = []
     @State private var importing = false
     @State private var settings = false
     @State private var sidebar = true
@@ -75,7 +76,9 @@ struct WorkbenchView: View {
         .disabled(model.busy)
         .task { model.run { try await model.start() } }
         .onChange(of: phase) { phase in
-            if phase != .active { Task {
+            if phase == .active {
+                if model.project != nil { model.run { try await model.refreshOpenFiles() } }
+            } else { Task {
                 do { try await model.flushDrafts() } catch { model.error = error.localizedDescription }
             } }
         }
@@ -232,17 +235,26 @@ struct WorkbenchView: View {
     private var searchPanel: some View {
         NavigationStack {
             VStack {
-                TextField("Search", text: $query).textFieldStyle(.roundedBorder).padding(.horizontal)
+                if searchMode != "Local History" { TextField(searchMode == "Go to Line" ? "Line number" : "Search", text: $query).textFieldStyle(.roundedBorder).padding(.horizontal)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
-                if searchMode == "Go to Line" {
+                }
+                if searchMode == "Local History", let file = model.file {
+                    if versions.isEmpty { Text("No earlier saved versions") }
+                    List(versions, id: \.self) { url in
+                        let millis = Double(url.lastPathComponent.split(separator: "-").last ?? "") ?? 0
+                        Button(Date(timeIntervalSince1970: millis / 1000).formatted(date: .abbreviated, time: .standard)) {
+                            model.run { try await model.restoreVersion(url, path: file); searchMode = nil }
+                        }
+                    }
+                } else if searchMode == "Go to Line" {
                     Button("Go") { goToLine() }.disabled(Int(query) == nil)
                 } else if searchMode == "Command Palette" {
-                    let commands = ["Quick Open", "Project Search"] + (model.file == nil ? [] : ["Find in File", "Go to Line", "Save", "Toggle Comment", "Fold / Unfold"])
+                    let commands = ["Quick Open", "Project Search"] + (model.file == nil ? [] : ["Find in File", "Go to Line", "Save", "Toggle Comment", "Matching Delimiter"] + (model.buffers[model.file ?? []]?.large == true ? [] : ["Fold / Unfold", "Add Cursor", "Clear Extra Cursors"]))
                     List(commands.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }, id: \.self) { command in
                         Button(command) {
                             switch command {
                             case "Save": searchMode = nil; model.run { try await model.save() }
-                            case "Toggle Comment", "Fold / Unfold":
+                            case "Add Cursor", "Clear Extra Cursors", "Toggle Comment", "Matching Delimiter", "Fold / Unfold":
                                 searchMode = nil
                                 editorCommand(command)
                             default: beginSearch(command)
@@ -409,9 +421,13 @@ struct WorkbenchView: View {
                     Menu {
                         Button("Find / Replace") { beginSearch("Find in File") }.keyboardShortcut("f")
                         Button("Go to Line") { beginSearch("Go to Line") }.keyboardShortcut("l")
+                        Button("Add Cursor") { editorCommand("Add Cursor") }.disabled(model.buffers[file]?.large == true)
+                        Button("Clear Extra Cursors") { editorCommand("Clear Extra Cursors") }
+                        Button("Matching Delimiter") { editorCommand("Matching Delimiter") }
                         Button("Toggle Comment") { editorCommand("Toggle Comment") }.keyboardShortcut("/")
                         Button("Fold / Unfold") { editorCommand("Fold / Unfold") }.disabled(model.buffers[file]?.large == true)
                         Button("Close Tab") { model.run { try await model.closeTab(file) } }.keyboardShortcut("w")
+                        Button("Restore Earlier Version") { model.run { versions = try await model.history(file); beginSearch("Local History") } }
                         Button("Reload from Disk") { discarding = true }
                         if model.anyDirty { Button("Close Without Saving", role: .destructive) { closing = true } }
                         if width != .compact {

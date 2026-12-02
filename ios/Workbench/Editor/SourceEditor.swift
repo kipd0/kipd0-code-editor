@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// Uses TextKit's actual line fragments so a wrapped source line has one label.
-private final class NumberedEditor: UITextView, NSLayoutManagerDelegate {
+private final class NumberedEditor: UITextView, NSLayoutManagerDelegate, NSTextStorageDelegate {
     private var starts = [0]
     private let gutter = LineGutter()
     var folded: NSRange?
@@ -12,6 +12,7 @@ private final class NumberedEditor: UITextView, NSLayoutManagerDelegate {
         gutter.backgroundColor = .clear
         gutter.isUserInteractionEnabled = false
         addSubview(gutter)
+        textStorage.delegate = self
         layoutManager.delegate = self
         refreshLines()
     }
@@ -28,6 +29,40 @@ private final class NumberedEditor: UITextView, NSLayoutManagerDelegate {
                 offset = end
             }
         }
+        gutter.setNeedsDisplay()
+    }
+
+    func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorage.EditActions,
+                     range: NSRange, changeInLength delta: Int) {
+        guard editedMask.contains(.editedCharacters) else { return }
+        let length = textStorage.length
+        if length > SourceEditor.highlightLimit { starts = [0]; return }
+        if length - delta > SourceEditor.highlightLimit { refreshLines(); return }
+        // Include adjacent characters because an edit may join or split a CRLF.
+        func after(_ offset: Int) -> Int {
+            var lo = 0, hi = starts.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if starts[mid] <= offset { lo = mid + 1 } else { hi = mid }
+            }
+            return lo
+        }
+        let first = max(0, after(range.location - 1) - 1)
+        let tail = after(NSMaxRange(range) - delta + 1)
+        let stop = tail < starts.count ? starts[tail] + delta : length
+        let source = textStorage.string as NSString
+        var offset = starts[first]
+        var updated = [offset]
+        while offset < stop {
+            var end = 0, contents = 0
+            source.getLineStart(nil, end: &end, contentsEnd: &contents, for: NSRange(location: offset, length: 0))
+            if contents < end && (end < stop || tail == starts.count) { updated.append(end) }
+            offset = end
+        }
+        if delta != 0 {
+            for index in tail..<starts.count { starts[index] += delta }
+        }
+        starts.replaceSubrange(first..<tail, with: updated)
         gutter.setNeedsDisplay()
     }
 
@@ -108,6 +143,7 @@ struct SourceEditor: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate {
         weak var editor: UITextView?
         private var inserting = false
+        private var extraSelections: [NSRange] = []
 
         func attach(_ view: UITextView) {
             editor = view
@@ -117,11 +153,58 @@ struct SourceEditor: UIViewRepresentable {
         @objc private func command(_ notification: Notification) {
             guard parent.primary, let view = editor, view.markedTextRange == nil else { return }
             switch notification.object as? String {
+            case "Add Cursor":
+                guard view.textStorage.length <= SourceEditor.highlightLimit, extraSelections.count < 32,
+                      !extraSelections.contains(view.selectedRange) else { return }
+                extraSelections.append(view.selectedRange)
+                UIAccessibility.post(notification: .announcement, argument: "Cursor added. Move the active cursor to another location.")
+            case "Clear Extra Cursors": extraSelections.removeAll()
+            case "Matching Delimiter": matchDelimiter(view)
             case "Toggle Comment": comment(view)
             case "Fold / Unfold": toggleFold(view)
             case "Unfold": (view as? NumberedEditor)?.setFold(nil)
             default: break
             }
+        }
+
+        private func matchDelimiter(_ view: UITextView) {
+            let source = view.textStorage.string as NSString
+            let caret = view.selectedRange.location
+            let pairs: [unichar: unichar] = [40: 41, 91: 93, 123: 125, 41: 40, 93: 91, 125: 123, 34: 34, 39: 39]
+            for start in [caret, caret - 1] where start >= 0 && start < source.length {
+                let opening = source.character(at: start)
+                guard let closing = pairs[opening] else { continue }
+                var forward = [40, 91, 123].contains(opening)
+                func escaped(_ index: Int) -> Bool {
+                    var offset = index
+                    while offset > 0 && source.character(at: offset - 1) == 92 { offset -= 1 }
+                    return !(index - offset).isMultiple(of: 2)
+                }
+                if opening == closing {
+                    if escaped(start) { continue }
+                    let line = source.lineRange(for: NSRange(location: start, length: 0))
+                    let previous = (line.location..<start).filter { source.character(at: $0) == opening && !escaped($0) }
+                    forward = previous.count.isMultiple(of: 2)
+                }
+                let step = forward ? 1 : -1
+                var index = start + step
+                var depth = 1
+                while index >= 0 && index < source.length {
+                    let unit = source.character(at: index)
+                    if opening == closing && (unit == 10 || unit == 13) { break }
+                    if unit == closing && (opening != closing || !escaped(index)) { depth -= 1 }
+                    else if opening != closing && unit == opening { depth += 1 }
+                    if depth == 0 {
+                        (view as? NumberedEditor)?.setFold(nil)
+                        let range = NSRange(location: index, length: 1)
+                        view.selectedRange = range
+                        view.scrollRangeToVisible(range)
+                        return
+                    }
+                    index += step
+                }
+            }
+            UIAccessibility.post(notification: .announcement, argument: "No matching delimiter")
         }
 
         private func toggleFold(_ view: UITextView) {
@@ -154,6 +237,42 @@ struct SourceEditor: UIViewRepresentable {
             view.selectedRange = range
             view.insertText(value)
             if let caret { view.selectedRange = NSRange(location: caret, length: 0) }
+        }
+
+        private func editSelections(_ view: UITextView, primary: NSRange, value: String) -> Bool {
+            let source = view.textStorage.string as NSString
+            var targets = extraSelections.filter { $0 != view.selectedRange }
+            guard !targets.isEmpty else { extraSelections.removeAll(); return false }
+            if value.isEmpty && view.selectedRange.length == 0 {
+                targets = targets.compactMap { target in
+                    if target.length > 0 { return target }
+                    if primary.location < view.selectedRange.location {
+                        return target.location > 0 ? source.rangeOfComposedCharacterSequence(at: target.location - 1) : nil
+                    }
+                    return target.location < source.length ? source.rangeOfComposedCharacterSequence(at: target.location) : nil
+                }
+            }
+            let ranges = (targets + [primary]).sorted { $0.location < $1.location }
+            guard let first = ranges.first, let last = ranges.last, NSMaxRange(last) <= source.length else {
+                extraSelections.removeAll()
+                return false
+            }
+            var offset = first.location
+            var result = ""
+            var cursors: [NSRange] = []
+            var active = first.location
+            var newOffset = offset
+            for range in ranges {
+                guard range.location >= offset else { extraSelections.removeAll(); return false }
+                let gap = range.location - offset
+                result += source.substring(with: NSRange(location: offset, length: gap)) + value
+                newOffset += gap + value.utf16.count
+                if range == primary { active = newOffset } else { cursors.append(NSRange(location: newOffset, length: 0)) }
+                offset = NSMaxRange(range)
+            }
+            replace(view, NSRange(location: first.location, length: offset - first.location), result, caret: active)
+            extraSelections = cursors
+            return true
         }
 
         private func comment(_ view: UITextView) {
@@ -190,6 +309,8 @@ struct SourceEditor: UIViewRepresentable {
         func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText value: String) -> Bool {
             (view as? NumberedEditor)?.setFold(nil)
             guard !inserting, view.markedTextRange == nil, view.undoManager?.isUndoing != true, view.undoManager?.isRedoing != true else { return true }
+            if !extraSelections.isEmpty, editSelections(view, primary: range, value: value) { return false }
+            guard ["\n", "(", ")", "[", "]", "{", "}", "\"", "'"].contains(value) else { return true }
             let source = view.textStorage.string as NSString
             if value == "\n" {
                 let line = source.lineRange(for: NSRange(location: range.location, length: 0))
@@ -254,9 +375,9 @@ struct SourceEditor: UIViewRepresentable {
         init(_ parent: SourceEditor) { self.parent = parent }
         func textViewDidChange(_ view: UITextView) {
             guard !rendering else { return }
+            if !inserting { extraSelections.removeAll() }
             let range = view.markedTextRange == nil ? view.selectedRange : nil
             lastNativeSelection = range
-            (view as? NumberedEditor)?.refreshLines()
             parent.onEdit(view.text, range, view.textStorage.length)
             let large = view.textStorage.length > SourceEditor.highlightLimit
             if !large || renderedLarge != large { schedule(view) }
@@ -278,6 +399,7 @@ struct SourceEditor: UIViewRepresentable {
                 if appliedRevision != nil, revisionChanged {
                     rendering = true
                     (view as? NumberedEditor)?.setFold(nil)
+                    extraSelections.removeAll()
                     view.text = parent.text
                     (view as? NumberedEditor)?.refreshLines()
                     rendering = false

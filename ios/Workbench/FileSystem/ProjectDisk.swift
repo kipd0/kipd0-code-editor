@@ -73,7 +73,7 @@ actor ProjectDisk {
         defer { url.stopAccessingSecurityScopedResource() }
         for (id, data) in bookmarks {
             var stale = false
-            if let previous = try? URL(resolvingBookmarkData: data, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale),
+            if let previous = try? URL(resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &stale),
                previous.standardizedFileURL == url.standardizedFileURL {
                 bookmarks[id] = try url.bookmarkData(options: [.minimalBookmark], includingResourceValuesForKeys: nil, relativeTo: nil)
                 return id
@@ -100,7 +100,7 @@ actor ProjectDisk {
         unmount()
         guard let data = bookmarks[id] else { return }
         var stale = false
-        let url = try URL(resolvingBookmarkData: data, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale)
+        let url = try URL(resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &stale)
         guard url.startAccessingSecurityScopedResource() else { throw CocoaError(.fileReadNoPermission) }
         mounted = (id, url)
         if stale {
@@ -199,8 +199,62 @@ actor ProjectDisk {
     }
 
     func read(_ path: [String]) throws -> String {
-        guard let value = String(data: try bytes(checked(path)), encoding: .utf8) else { throw DiskError.format }
-        return value
+        var coordinationError: NSError?
+        var result: Result<String, Error>?
+        NSFileCoordinator().coordinate(readingItemAt: try checked(path), options: [], error: &coordinationError) { url in
+            result = Result {
+                _ = try checked(path)
+                guard let value = String(data: try bytes(url), encoding: .utf8) else { throw DiskError.format }
+                return value
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw CocoaError(.fileReadUnknown) }
+        return try result.get()
+    }
+
+    private func versionsDirectory() throws -> URL {
+        let support = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let directory = support.appendingPathComponent("EditorHistory", isDirectory: true)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+
+    private func historyPrefix(_ path: [String]) throws -> String {
+        try journalURL(path).lastPathComponent + "-"
+    }
+
+    func history(_ path: [String]) throws -> [URL] {
+        let prefix = try historyPrefix(path)
+        return try fm.contentsOfDirectory(at: versionsDirectory(), includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix(prefix) }
+            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+    }
+
+    func version(_ url: URL, path: [String]) throws -> String {
+        guard try history(path).contains(url) else { throw CocoaError(.fileNoSuchFile) }
+        return try String(contentsOf: url, encoding: .utf8)
+    }
+
+    private func keepVersion(_ data: Data, path: [String]) throws {
+        let directory = try versionsDirectory()
+        let prefix = try historyPrefix(path)
+        let timestamp = Int64(Date().timeIntervalSince1970 * 1000)
+        let target = directory.appendingPathComponent(prefix + String(timestamp))
+        try data.write(to: target, options: .atomic)
+        // At most four revisions per document and 32 MiB across the library.
+        let files = try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey])
+        let newest = try files.map { ($0, try $0.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])) }
+            .sorted { ($0.1.contentModificationDate ?? .distantPast) > ($1.1.contentModificationDate ?? .distantPast) }
+        var total = 0
+        var count = 0
+        for (url, info) in newest {
+            let same = url.lastPathComponent.hasPrefix(prefix)
+            if same { count += 1 }
+            let size = info.fileSize ?? 0
+            if same && count > 4 || total + size > 32 * 1024 * 1024 { try fm.removeItem(at: url) }
+            else { total += size }
+        }
     }
 
     func save(_ text: String, path: [String], baseline: String) throws {
@@ -211,7 +265,10 @@ actor ProjectDisk {
         NSFileCoordinator().coordinate(writingItemAt: try checked(path), options: .forReplacing, error: &coordinationError) { url in
             result = Result {
                 _ = try checked(path)
-                guard try bytes(url) == Data(baseline.utf8) else { throw DiskError.conflict }
+                let original = try bytes(url)
+                guard original == Data(baseline.utf8) else { throw DiskError.conflict }
+                guard data != original else { return }
+                try keepVersion(original, path: path)
                 try data.write(to: url, options: .atomic)
             }
         }
