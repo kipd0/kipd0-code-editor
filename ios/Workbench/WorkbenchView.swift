@@ -145,7 +145,12 @@ struct WorkbenchView: View {
             HStack {
                 Text("EXPLORER").font(.caption.weight(.semibold)).tracking(1)
                 Spacer()
-                Menu { addItems([project]) } label: { Image(systemName: "plus") }.accessibilityLabel("Add item")
+                Button { prompt(.create([project], false)) } label: {
+                    Image(systemName: "doc.badge.plus").frame(width: 44, height: 44)
+                }.accessibilityLabel("New File")
+                Button { prompt(.create([project], true)) } label: {
+                    Image(systemName: "folder.badge.plus").frame(width: 44, height: 44)
+                }.accessibilityLabel("New Folder")
             }.padding()
             List(visible([project])) { entry in
                 HStack {
@@ -165,7 +170,7 @@ struct WorkbenchView: View {
                     Menu {
                         if entry.folder { addItems(entry.path) }
                         management(entry)
-                    } label: { Image(systemName: "ellipsis") }.accessibilityLabel("Actions for \(entry.name)")
+                    } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }.accessibilityLabel("Actions for \(entry.name)")
                 }.padding(.leading, CGFloat(min(6, entry.path.count - 2)) * 10)
             }.listStyle(.plain)
         }.background(Color(uiColor: .secondarySystemBackground))

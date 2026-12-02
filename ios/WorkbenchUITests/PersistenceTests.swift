@@ -5,7 +5,17 @@ final class PersistenceTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         let project = "Offline-" + UUID().uuidString.prefix(8)
-        func button(_ title: String) { app.buttons[title].firstMatch.tap() }
+        func button(_ title: String) {
+            let control = app.buttons[title].firstMatch
+            let ready = NSPredicate(format: "exists == true AND hittable == true AND enabled == true")
+            let expectation = XCTNSPredicateExpectation(predicate: ready, object: control)
+            guard XCTWaiter.wait(for: [expectation], timeout: 12) == .completed else {
+                XCTFail("Could not activate \(title). \(app.debugDescription)")
+                return
+            }
+            control.tap()
+        }
+        continueAfterFailure = false
         func enter(_ name: String) {
             let field = app.alerts.textFields.firstMatch
             field.tap()
@@ -14,7 +24,6 @@ final class PersistenceTests: XCTestCase {
         }
         button("New Project")
         enter(project)
-        button("Add item")
         button("New Folder")
         enter("Sources")
         button("Actions for Sources")

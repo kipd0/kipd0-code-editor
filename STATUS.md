@@ -32,7 +32,7 @@ CI runs these checks for app or workflow changes. The UI test covers launch, pro
 
 ## Manual acceptance
 
-1. In airplane mode, create a project. Use the explorer plus menu to create a folder. Use its ellipsis menu to create a source file inside it.
+1. In airplane mode, create a project. Use the explorer folder-plus button to create a folder. Use its ellipsis menu to create a source file inside it.
 2. Enter a few lines including Unicode. Tap Save or press Command-S. Close via Projects, reopen via Recent projects and confirm the exact text. Quit and relaunch with the saved file open.
 3. On iPad collapse the sidebar. On iPhone switch between editor and explorer. Change the appearance and font size in Settings, then relaunch.
 4. Inspect the saved file in Files → On My iPad/iPhone → kipd0 → Projects. Modify it externally while the app has dirty edits. Saving should report a conflict and retain the buffer. Copy wanted edits before reloading.
