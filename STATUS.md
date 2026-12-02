@@ -32,7 +32,9 @@ CI runs these checks for app or workflow changes. The UI test covers launch, pro
 
 ## Verification record
 
-The initial simulator runs compiled and launched the app. XCTest found that a nested accessibility element on the explorer's ellipsis menu could not be activated. The explorer now exposes plain buttons for creating children of the selected folder and managing the selected entry. The file storage suite passed on the macOS runner. Physical device and iPhone simulator testing remain outstanding.
+Last working Build 01 is commit `4bf36dc19f9fb82cd2adc0e239865c4729941904`. GitHub Actions completed successfully with Xcode 16.4 on macos-15-intel. The iPad Pro 13-inch (M5) simulator ran the persistence test with zero failures. The standalone storage checks and unsigned device archive also passed. Inspection of the downloaded IPA confirmed a device executable, both device families, minimum OS 16.0 and both Files settings. [CI run](https://github.com/kipd0/kipd0-code-editor/actions/runs/46899354935) · [Unsigned IPA artifact](https://github.com/kipd0/kipd0-code-editor/actions/runs/46899354935/artifacts/15614929318) · [Simulator results](https://github.com/kipd0/kipd0-code-editor/actions/runs/46899354935/artifacts/15617265286)
+
+The initial simulator runs compiled and launched the app. XCTest found that a nested accessibility element on the explorer's ellipsis menu could not be activated. The explorer now exposes plain buttons for creating children of the selected folder and managing the selected entry. Physical device and iPhone simulator testing remain outstanding.
 
 ## Manual acceptance
 
