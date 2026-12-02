@@ -49,7 +49,7 @@ final class PersistenceTests: XCTestCase {
         app.launch()
         XCTAssertTrue(source.waitForExistence(timeout: 8))
         XCTAssertEqual(source.value as? String, "let answer = 42")
-        button("File options")
+        button("Command Palette")
         button("Toggle Comment")
         XCTAssertEqual(source.value as? String, "// let answer = 42")
         let saved = app.staticTexts["Saved"]
@@ -58,7 +58,6 @@ final class PersistenceTests: XCTestCase {
         app.launch()
         XCTAssertTrue(source.waitForExistence(timeout: 8))
         XCTAssertEqual(source.value as? String, "// let answer = 42")
-        button("Workspace search")
         button("Command Palette")
         button("Go to Line")
         let line = app.textFields["Line number"]

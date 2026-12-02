@@ -52,8 +52,12 @@ struct WorkbenchView: View {
                 if model.busy { ProgressView() }
                 if model.project != nil {
                     Button("Projects") { model.run { try await model.save(); try await model.close(); selection = nil } }
+                    Button { beginSearch("Command Palette") } label: {
+                        Image(systemName: "command").frame(minWidth: 32, minHeight: 44)
+                    }
+                    .accessibilityLabel("Command Palette")
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
                     Menu {
-                        Button("Command Palette") { beginSearch("Command Palette") }.keyboardShortcut("p", modifiers: [.command, .shift])
                         Button("Quick Open") { beginSearch("Quick Open") }.keyboardShortcut("p")
                         Button("Project Search") { beginSearch("Project Search") }.keyboardShortcut("f", modifiers: [.command, .shift])
                         Button("Toggle Explorer") {
@@ -453,7 +457,8 @@ struct WorkbenchView: View {
                                 Button("Split: \(path.last ?? "")") { model.secondary = path }
                             }
                         }
-                    } label: { Image(systemName: "ellipsis.circle").accessibilityLabel("File options") }
+                    } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }
+                    .accessibilityLabel("File options")
                 }.padding()
                 Divider()
                 HStack(spacing: 0) {
