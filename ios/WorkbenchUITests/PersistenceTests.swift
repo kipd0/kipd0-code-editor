@@ -1,0 +1,48 @@
+import XCTest
+
+final class PersistenceTests: XCTestCase {
+    func testEditSaveAndRestore() {
+        let app = XCUIApplication()
+        app.launch()
+        let project = "Offline-" + UUID().uuidString.prefix(8)
+        func button(_ title: String) {
+            let control = app.buttons[title].firstMatch
+            let ready = NSPredicate(format: "exists == true AND hittable == true AND enabled == true")
+            let expectation = XCTNSPredicateExpectation(predicate: ready, object: control)
+            guard XCTWaiter.wait(for: [expectation], timeout: 12) == .completed else {
+                XCTFail("Could not activate \(title). \(app.debugDescription)")
+                return
+            }
+            control.tap()
+        }
+        continueAfterFailure = false
+        func enter(_ name: String) {
+            let field = app.alerts.textFields.firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 10), app.debugDescription)
+            field.tap()
+            field.typeText(name)
+            app.alerts.buttons["Apply"].tap()
+        }
+        button("New Project")
+        enter(project)
+        button("New Folder")
+        enter("Sources")
+        button("Sources")
+        button("explorer.newFile")
+        enter("main.swift")
+        let source = app.textViews["source"]
+        XCTAssertTrue(source.waitForExistence(timeout: 8))
+        source.tap()
+        source.typeText("let answer = 42")
+        button("Save")
+        button("Projects")
+        button(project)
+        button("Sources")
+        button("main.swift")
+        XCTAssertEqual(source.value as? String, "let answer = 42")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(source.waitForExistence(timeout: 8))
+        XCTAssertEqual(source.value as? String, "let answer = 42")
+    }
+}

@@ -1,0 +1,49 @@
+name: Build 01
+on:
+  push:
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  foundation:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test file storage
+        run: |
+          xcrun swiftc Workbench/FileSystem/ProjectDisk.swift StorageTests.swift -o "$RUNNER_TEMP/storage-tests"
+          "$RUNNER_TEMP/storage-tests"
+      - name: Test on iPad
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for r,ds in sorted(json.load(sys.stdin)["devices"].items(), reverse=True) if ".iOS-" in r for d in ds if d["name"].startswith("iPad")))')
+          xcrun simctl bootstatus "$device" -b
+          xcodebuild test -project Workbench.xcodeproj -scheme Workbench -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO -resultBundlePath TestResults.xcresult 2>&1 | tee "$RUNNER_TEMP/xcode.log" || {
+            awk '/error:|failed -|Failed to|Testing failed/ { print "::error::" $0 }' "$RUNNER_TEMP/xcode.log"
+            exit 1
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: simulator-results-${{ github.sha }}
+          path: ios/TestResults.xcresult
+      - name: Archive unsigned device app
+        run: |
+          set -euo pipefail
+          xcodebuild archive -project Workbench.xcodeproj -scheme Workbench -destination generic/platform=iOS -archivePath Build01.xcarchive CODE_SIGNING_ALLOWED=NO
+          mkdir Payload
+          cp -R Build01.xcarchive/Products/Applications/Workbench.app Payload/
+          ditto -c -k --keepParent Payload ../kipd0-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kipd0-unsigned-${{ github.sha }}
+          path: kipd0-unsigned.ipa
+          if-no-files-found: error

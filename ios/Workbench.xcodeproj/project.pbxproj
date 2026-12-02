@@ -1,0 +1,255 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+		000000000000000000000001 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "Editor/SourceEditor.swift";
+			sourceTree = "<group>";
+		};
+		000000000000000000000002 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "FileSystem/ProjectDisk.swift";
+			sourceTree = "<group>";
+		};
+		000000000000000000000003 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "Settings/Preferences.swift";
+			sourceTree = "<group>";
+		};
+		000000000000000000000004 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "WorkbenchApp.swift";
+			sourceTree = "<group>";
+		};
+		000000000000000000000005 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "WorkbenchView.swift";
+			sourceTree = "<group>";
+		};
+		000000000000000000000006 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "Workspace/Workspace.swift";
+			sourceTree = "<group>";
+		};
+		000000000000000000000007 = {
+			isa = "PBXGroup";
+			sourceTree = "<group>";
+			path = "Workbench";
+			children = ("000000000000000000000001", "000000000000000000000002", "000000000000000000000003", "000000000000000000000004", "000000000000000000000005", "000000000000000000000006", );
+		};
+		000000000000000000000008 = {
+			isa = "PBXBuildFile";
+			fileRef = "000000000000000000000001";
+		};
+		000000000000000000000009 = {
+			isa = "PBXBuildFile";
+			fileRef = "000000000000000000000002";
+		};
+		00000000000000000000000A = {
+			isa = "PBXBuildFile";
+			fileRef = "000000000000000000000003";
+		};
+		00000000000000000000000B = {
+			isa = "PBXBuildFile";
+			fileRef = "000000000000000000000004";
+		};
+		00000000000000000000000C = {
+			isa = "PBXBuildFile";
+			fileRef = "000000000000000000000005";
+		};
+		00000000000000000000000D = {
+			isa = "PBXBuildFile";
+			fileRef = "000000000000000000000006";
+		};
+		00000000000000000000000E = {
+			isa = "PBXSourcesBuildPhase";
+			files = ("000000000000000000000008", "000000000000000000000009", "00000000000000000000000A", "00000000000000000000000B", "00000000000000000000000C", "00000000000000000000000D", );
+			buildActionMask = 2147483647;
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		00000000000000000000000F = {
+			isa = "PBXFileReference";
+			explicitFileType = "wrapper.application";
+			path = "Workbench.app";
+			sourceTree = "BUILT_PRODUCTS_DIR";
+		};
+		000000000000000000000010 = {
+			isa = "XCBuildConfiguration";
+			name = "Debug";
+			buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = "org.kipd0.Workbench";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = "1,2";
+				INFOPLIST_FILE = "Info.plist";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				ENABLE_TESTABILITY = "YES";
+			};
+		};
+		000000000000000000000011 = {
+			isa = "XCBuildConfiguration";
+			name = "Release";
+			buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = "org.kipd0.Workbench";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = "1,2";
+				INFOPLIST_FILE = "Info.plist";
+			};
+		};
+		000000000000000000000012 = {
+			isa = "XCConfigurationList";
+			buildConfigurations = ("000000000000000000000010", "000000000000000000000011", );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = "Release";
+		};
+		000000000000000000000013 = {
+			isa = "PBXNativeTarget";
+			buildConfigurationList = "000000000000000000000012";
+			buildPhases = ("00000000000000000000000E", );
+			buildRules = ();
+			dependencies = ();
+			name = "Workbench";
+			productName = "Workbench";
+			productReference = "00000000000000000000000F";
+			productType = "com.apple.product-type.application";
+		};
+		000000000000000000000014 = {
+			isa = "PBXFileReference";
+			lastKnownFileType = "sourcecode.swift";
+			path = "PersistenceTests.swift";
+			sourceTree = "<group>";
+		};
+		000000000000000000000015 = {
+			isa = "PBXGroup";
+			sourceTree = "<group>";
+			path = "WorkbenchUITests";
+			children = ("000000000000000000000014", );
+		};
+		000000000000000000000016 = {
+			isa = "PBXBuildFile";
+			fileRef = "000000000000000000000014";
+		};
+		000000000000000000000017 = {
+			isa = "PBXSourcesBuildPhase";
+			files = ("000000000000000000000016", );
+			buildActionMask = 2147483647;
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		000000000000000000000018 = {
+			isa = "PBXFileReference";
+			explicitFileType = "wrapper.cfbundle";
+			path = "WorkbenchUITests.xctest";
+			sourceTree = "BUILT_PRODUCTS_DIR";
+		};
+		000000000000000000000019 = {
+			isa = "PBXTargetDependency";
+			target = "000000000000000000000013";
+		};
+		00000000000000000000001A = {
+			isa = "XCBuildConfiguration";
+			name = "Debug";
+			buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = "org.kipd0.WorkbenchUITests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = "1,2";
+				GENERATE_INFOPLIST_FILE = "YES";
+				TEST_TARGET_NAME = "Workbench";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				ENABLE_TESTABILITY = "YES";
+			};
+		};
+		00000000000000000000001B = {
+			isa = "XCBuildConfiguration";
+			name = "Release";
+			buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = "org.kipd0.WorkbenchUITests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = "1,2";
+				GENERATE_INFOPLIST_FILE = "YES";
+				TEST_TARGET_NAME = "Workbench";
+			};
+		};
+		00000000000000000000001C = {
+			isa = "XCConfigurationList";
+			buildConfigurations = ("00000000000000000000001A", "00000000000000000000001B", );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = "Release";
+		};
+		00000000000000000000001D = {
+			isa = "PBXNativeTarget";
+			buildConfigurationList = "00000000000000000000001C";
+			buildPhases = ("000000000000000000000017", );
+			buildRules = ();
+			dependencies = ("000000000000000000000019", );
+			name = "WorkbenchUITests";
+			productName = "WorkbenchUITests";
+			productReference = "000000000000000000000018";
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		00000000000000000000001E = {
+			isa = "PBXGroup";
+			sourceTree = "<group>";
+			name = "Products";
+			children = ("00000000000000000000000F", "000000000000000000000018", );
+		};
+		00000000000000000000001F = {
+			isa = "XCBuildConfiguration";
+			name = "Debug";
+			buildSettings = {
+				IPHONEOS_DEPLOYMENT_TARGET = "16.0";
+				SDKROOT = "iphoneos";
+				SWIFT_VERSION = "5.0";
+				CLANG_ENABLE_MODULES = "YES";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				ENABLE_TESTABILITY = "YES";
+			};
+		};
+		000000000000000000000020 = {
+			isa = "XCBuildConfiguration";
+			name = "Release";
+			buildSettings = {
+				IPHONEOS_DEPLOYMENT_TARGET = "16.0";
+				SDKROOT = "iphoneos";
+				SWIFT_VERSION = "5.0";
+				CLANG_ENABLE_MODULES = "YES";
+			};
+		};
+		000000000000000000000021 = {
+			isa = "XCConfigurationList";
+			buildConfigurations = ("00000000000000000000001F", "000000000000000000000020", );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = "Release";
+		};
+		000000000000000000000022 = {
+			isa = "PBXGroup";
+			sourceTree = "<group>";
+			children = ("000000000000000000000007", "000000000000000000000015", "00000000000000000000001E", );
+		};
+		000000000000000000000023 = {
+			isa = "PBXProject";
+			attributes = {
+				LastUpgradeCheck = "1600";
+			};
+			buildConfigurationList = "000000000000000000000021";
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = "en";
+			hasScannedForEncodings = 0;
+			knownRegions = ("en", "Base", );
+			mainGroup = "000000000000000000000022";
+			productRefGroup = "00000000000000000000001E";
+			projectDirPath = "";
+			projectRoot = "";
+			targets = ("000000000000000000000013", "00000000000000000000001D", );
+		};
+	};
+	rootObject = "000000000000000000000023";
+}
