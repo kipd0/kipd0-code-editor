@@ -1,4 +1,4 @@
-name: Build 01
+name: iOS build and tests
 on:
   push:
     paths:

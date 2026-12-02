@@ -3,7 +3,7 @@
 - [x] Build 01 implementation on `milestone-1-foundation`
 - [x] Physical iPad acceptance, including Apple Files visibility (owner-reported)
 - [x] Foundation 1 accepted by owner; approved to prepare the Build 02 branch
-- [ ] Build 02 — Editor (next milestone; implementation not started)
+- [ ] Build 02 — Editor (checkpoint; CI and device gates pending)
 - [ ] Builds 03–10 deferred
 
 ## Implemented
@@ -53,3 +53,17 @@ The initial simulator runs compiled and launched the app. XCTest found that a ne
 The editor supports one UTF-8 text buffer up to 2 MiB. Hidden items and symlinks are excluded. Directory listings refresh on reopen or collapse/expand. A force quit loses unsaved edits. There is no background recovery, file history or live external-change notification. The sidebar has fixed width. External folder bookmarks, tabs, syntax and search belong to Build 02. Detailed physical iPad/iPhone behavior beyond the accepted basic workflow, VoiceOver, IME, keyboard accessories and sustained typing latency still need hardware testing.
 
 Read AGENTS.md and this file first. Foundation 1 is accepted. Start Build 02 from `milestone-2-editor` when tasked by the owner. Before choosing a permanent editor engine, complete the comparative hardware spike described in docs/Editor.md; preserve the working Foundation baseline and repeat its regression tests.
+
+## Build 02 — Editor checkpoint (2026-12-02)
+
+Branch milestone-2-editor; base 46d5d31acc920402d89889877c7138e9b9a76570. AGENTS.md unchanged. UIKit remains provisional pending comparative hardware testing. No new dependencies.
+
+Implemented: bounded lexical syntax colors for source extensions (plain text fallback above 150,000 UTF-16 units), separate system/light/dark editor theme, keyword suggestions, up to 20 in-memory tabs with active-tab restoration at relaunch, independent two-file split on regular width, save-all preserving the existing baseline conflict check, in-memory cursor selection, literal find/replace next, quick open and cancellable bounded saved-file project search. Cmd-S/P/F/Shift-F/W/B exposed; native undo remains UIKit. Search skips hidden/symlink/binary/oversize source and is capped at 10,000 paths and 200 hits. Find/replace targets the primary pane. Programmatic replacement/completion undo and keyboard shortcut delivery unverified. Lexical coloring is not a grammar-complete engine. No remote services.
+
+Changed: ios/Workbench/Editor/SourceEditor.swift, Workspace/Workspace.swift, WorkbenchView.swift, FileSystem/ProjectDisk.swift, Settings/Preferences.swift, ios/WorkbenchUITests/PersistenceTests.swift, .github/workflows/ios.yml, STATUS.md. Extended Foundation persistence UI test to exercise a second tab. Existing CI storage checks, simulator tests and unsigned IPA export retained; commands above apply.
+
+Actual verification before push: complete AGENTS.md and STATUS.md read, source and history inspected, baseline Actions run 46899354935 confirmed successful. Linux lacks UIKit/Xcode/simulator and direct git network; no Build 02 Xcode or device test completed locally. Push should trigger CI; verify actual run and artifact before installing. Build 01 remains last known good. Do not mark Build 02 complete.
+
+Manual acceptance: repeat Foundation tests, edit Rust/HTML/Java with Unicode and IME, save and undo; create two tabs, split, edit both and save, inspect both in Files and relaunch; search nested saved source, quick-open a file and find/replace literal text; test theme, shortcuts, iPhone and rotation; externally modify a dirty file and ensure saving rejects stale content; open a 1 MiB file and verify plain-text fallback and measure typing/scrolling. No device metrics claimed.
+
+Remaining: recovery/autosave, external security-scoped folders, line numbers, folding, bracket/quote matching and pairing, auto-indent, multi-cursor, snippets beyond keywords, go-to-line, comment shortcut, command palette, touch accessory customization, persisted cursor positions, richer themes, live external edit notification and large-file syntax. Engine comparison, accessibility, Unicode/IME/undo behavior, device and performance gates unverified. Do not proceed to Build 03. Continue Build 02 after verifying this checkpoint.

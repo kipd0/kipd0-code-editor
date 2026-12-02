@@ -8,8 +8,56 @@ final class Workspace: ObservableObject {
     @Published var project: String?
     @Published var tree: [[String]: [Entry]] = [:]
     @Published var file: [String]?
-    @Published var text = ""
-    @Published var baseline = ""
+    struct Buffer {
+        var text: String
+        var baseline: String
+        var selection = NSRange(location: 0, length: 0)
+        var dirty: Bool { !text.utf8.elementsEqual(baseline.utf8) }
+    }
+    @Published private(set) var buffers: [[String]: Buffer] = [:]
+    @Published private(set) var tabs: [[String]] = []
+    @Published var secondary: [String]?
+    var text: String { file.flatMap { buffers[$0]?.text } ?? "" }
+    var baseline: String { file.flatMap { buffers[$0]?.baseline } ?? "" }
+    var anyDirty: Bool { buffers.values.contains { $0.dirty } }
+    func edit(_ path: [String], text: String) {
+        guard var buffer = buffers[path], !buffer.text.utf8.elementsEqual(text.utf8) else { return }
+        buffer.text = text
+        buffers[path] = buffer
+    }
+    func select(_ path: [String], range: NSRange) {
+        guard var buffer = buffers[path], buffer.selection != range else { return }
+        buffer.selection = range
+        buffers[path] = buffer
+    }
+    func activate(_ path: [String]) {
+        guard buffers[path] != nil else { return }
+        if secondary == path { secondary = file == path ? nil : file }
+        file = path
+        UserDefaults.standard.set(path, forKey: "file")
+        persistTabs()
+    }
+    private func persistTabs() { UserDefaults.standard.set(tabs, forKey: "editorTabs") }
+    func closeTab(_ path: [String]) async throws {
+        try await save()
+        buffers.removeValue(forKey: path)
+        tabs.removeAll { $0 == path }
+        if secondary == path { secondary = nil }
+        if file == path {
+            file = nil
+            if let next = tabs.last { activate(next) }
+            else { UserDefaults.standard.removeObject(forKey: "file") }
+        }
+        persistTabs()
+    }
+    func reload(_ path: [String]) async throws {
+        let value = try await disk.read(path)
+        buffers[path] = Buffer(text: value, baseline: value)
+    }
+    func search(_ query: String, content: Bool) async throws -> [SearchHit] {
+        guard let project else { return [] }
+        return try await disk.search(project: project, query: query, content: content)
+    }
     @Published var busy = false
     @Published var error: String?
     var dirty: Bool { !text.utf8.elementsEqual(baseline.utf8) }
@@ -27,7 +75,11 @@ final class Workspace: ObservableObject {
         try await refreshProjects()
         guard let last = UserDefaults.standard.string(forKey: "workspace"), recent.contains(last) else { return }
         let path = UserDefaults.standard.stringArray(forKey: "file")
+        let restored = UserDefaults.standard.array(forKey: "editorTabs") as? [[String]] ?? []
         try await open(last)
+        for tab in restored.prefix(20) where tab.first == last && tab.count > 1 {
+            do { try await load(tab) } catch { self.error = error.localizedDescription }
+        }
         if let path, path.first == last, path.count > 1 { try await load(path) }
     }
 
@@ -59,8 +111,10 @@ final class Workspace: ObservableObject {
 
     private func clearFile() {
         file = nil
-        text = ""
-        baseline = ""
+        buffers = [:]
+        tabs = []
+        secondary = nil
+        persistTabs()
         UserDefaults.standard.removeObject(forKey: "file")
     }
 
@@ -70,18 +124,21 @@ final class Workspace: ObservableObject {
     }
 
     func load(_ path: [String]) async throws {
-        let contents = try await disk.read(path)
-        text = contents
-        baseline = contents
-        file = path
-        UserDefaults.standard.set(path, forKey: "file")
+        if buffers[path] == nil {
+            guard tabs.count < 20 else { throw DiskError.tabs }
+            let contents = try await disk.read(path)
+            buffers[path] = Buffer(text: contents, baseline: contents)
+            tabs.append(path)
+        }
+        activate(path)
     }
 
     func save() async throws {
-        guard let file, dirty else { return }
-        let snapshot = text
-        try await disk.save(snapshot, path: file, baseline: baseline)
-        baseline = snapshot
+        for path in tabs {
+            guard let buffer = buffers[path], buffer.dirty else { continue }
+            try await disk.save(buffer.text, path: path, baseline: buffer.baseline)
+            buffers[path]?.baseline = buffer.text
+        }
     }
 
     func create(parent: [String], name: String, folder: Bool) async throws {
@@ -99,7 +156,16 @@ final class Workspace: ObservableObject {
     func change(_ path: [String], newName: String?) async throws {
         if let newName { try await disk.rename(path, to: newName) }
         else { try await disk.delete(path) }
-        if let file, file.starts(with: path) { clearFile() }
+        let removed = tabs.filter { $0.starts(with: path) }
+        for tab in removed { buffers.removeValue(forKey: tab) }
+        tabs.removeAll { $0.starts(with: path) }
+        if let secondary, removed.contains(secondary) { self.secondary = nil }
+        if let file, removed.contains(file) {
+            self.file = nil
+            if let next = tabs.last { activate(next) }
+            else { UserDefaults.standard.removeObject(forKey: "file") }
+        }
+        persistTabs()
         tree = tree.filter { !$0.key.starts(with: path) }
         let parent = Array(path.dropLast())
         if parent.isEmpty {

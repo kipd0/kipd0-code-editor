@@ -4,6 +4,7 @@ enum DiskError: String, LocalizedError {
     case name = "Use a single name without slashes, leading dots, or surrounding spaces."
     case link = "Symbolic links are unavailable in this workspace."
     case format = "Open a UTF-8 text file of 2 MiB or less."
+    case tabs = "Close a tab before opening another (20-tab limit)."
     case conflict = "The file changed on disk. Your edits are still open. Copy them before reloading."
     var errorDescription: String? { rawValue }
 }
@@ -13,6 +14,13 @@ struct Entry: Identifiable {
     let folder: Bool
     var id: [String] { path }
     var name: String { path.last ?? "" }
+}
+
+struct SearchHit: Identifiable {
+    let path: [String]
+    let line: Int?
+    let preview: String
+    var id: String { path.joined(separator: "/") + ":" + String(line ?? 0) }
 }
 
 actor ProjectDisk {
@@ -70,6 +78,38 @@ actor ProjectDisk {
     func delete(_ path: [String]) throws {
         guard !path.isEmpty else { throw DiskError.name }
         try fm.removeItem(at: checked(path))
+    }
+
+    func search(project: String, query: String, content: Bool) throws -> [SearchHit] {
+        guard !query.isEmpty || !content else { return [] }
+        var pending = [[project]]
+        var hits: [SearchHit] = []
+        var visited = 0
+        while let folder = pending.popLast(), visited < 10_000, hits.count < 200 {
+            try Task.checkCancellation()
+            for entry in try entries(folder) {
+                try Task.checkCancellation()
+                visited += 1
+                if visited > 10_000 || hits.count >= 200 { break }
+                if entry.folder { pending.append(entry.path); continue }
+                if !content {
+                    if query.isEmpty || entry.path.dropFirst().joined(separator: "/").localizedCaseInsensitiveContains(query) {
+                        hits.append(SearchHit(path: entry.path, line: nil, preview: entry.name))
+                    }
+                } else if let source = try? read(entry.path) {
+                    var number = 0
+                    source.enumerateLines { line, stop in
+                        number += 1
+                        if line.localizedCaseInsensitiveContains(query) {
+                            hits.append(SearchHit(path: entry.path, line: number, preview: String(line.prefix(240))))
+                        }
+                        if hits.count >= 200 || Task.isCancelled { stop = true }
+                    }
+                }
+            }
+        }
+        try Task.checkCancellation()
+        return hits
     }
 
     private func bytes(_ url: URL) throws -> Data {
