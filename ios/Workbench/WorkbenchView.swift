@@ -19,6 +19,7 @@ struct WorkbenchView: View {
     @State private var compactExplorer = true
     @State private var naming: Naming?
     @State private var name = ""
+    @State private var actionsPath: [String]?
     @State private var deletion: Entry?
     @State private var discarding = false
     @State private var closing = false
@@ -109,8 +110,7 @@ struct WorkbenchView: View {
                     HStack {
                         projectButton(entry.name)
                         Spacer()
-                        Menu { management(entry) } label: { Image(systemName: "ellipsis") }
-                            .accessibilityLabel("Manage \(entry.name)")
+                        Menu { management(entry) } label: { Image(systemName: "ellipsis").accessibilityLabel("Manage \(entry.name)") }
                     }.buttonStyle(.borderless)
                 }
             }
@@ -126,13 +126,6 @@ struct WorkbenchView: View {
         Group {
             Button("Rename") { prompt(.rename(entry.path)) }
             Button("Delete", role: .destructive) { deletion = entry }
-        }
-    }
-
-    private func addItems(_ parent: [String]) -> some View {
-        Group {
-            Button("New File") { prompt(.create(parent, false)) }
-            Button("New Folder") { prompt(.create(parent, true)) }
         }
     }
 
@@ -167,11 +160,27 @@ struct WorkbenchView: View {
                             Spacer()
                         }.contentShape(Rectangle())
                     }.buttonStyle(.plain)
-                    Menu {
-                        if entry.folder { addItems(entry.path) }
-                        management(entry)
-                    } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }.accessibilityLabel("Actions for \(entry.name)")
+                    Button {
+                        actionsPath = actionsPath == entry.path ? nil : entry.path
+                    } label: {
+                        Image(systemName: "ellipsis").frame(width: 44, height: 44)
+                    }.buttonStyle(.borderless).accessibilityLabel("Actions for \(entry.name)")
                 }.padding(.leading, CGFloat(min(6, entry.path.count - 2)) * 10)
+                if actionsPath == entry.path {
+                    HStack {
+                        if entry.folder {
+                            Button { prompt(.create(entry.path, false)) } label: { Image(systemName: "doc.badge.plus") }
+                                .accessibilityLabel("New file in \(entry.name)")
+                            Button { prompt(.create(entry.path, true)) } label: { Image(systemName: "folder.badge.plus") }
+                                .accessibilityLabel("New folder in \(entry.name)")
+                        }
+                        Spacer()
+                        Button { prompt(.rename(entry.path)) } label: { Image(systemName: "pencil") }
+                            .accessibilityLabel("Rename \(entry.name)")
+                        Button(role: .destructive) { deletion = entry } label: { Image(systemName: "trash") }
+                            .accessibilityLabel("Delete \(entry.name)")
+                    }.buttonStyle(.bordered)
+                }
             }.listStyle(.plain)
         }.background(Color(uiColor: .secondarySystemBackground))
     }
@@ -186,7 +195,7 @@ struct WorkbenchView: View {
                     Menu {
                         Button("Reload from Disk") { discarding = true }
                         if model.dirty { Button("Close Without Saving", role: .destructive) { closing = true } }
-                    } label: { Image(systemName: "ellipsis.circle") }.accessibilityLabel("File options")
+                    } label: { Image(systemName: "ellipsis.circle").accessibilityLabel("File options") }
                 }.padding()
                 Divider()
                 SourceEditor(text: $model.text, size: size).id(file)

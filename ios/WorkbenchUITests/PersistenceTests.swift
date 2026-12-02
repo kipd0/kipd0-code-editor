@@ -27,7 +27,7 @@ final class PersistenceTests: XCTestCase {
         button("New Folder")
         enter("Sources")
         button("Actions for Sources")
-        button("New File")
+        button("New file in Sources")
         enter("main.swift")
         let source = app.textViews["source"]
         XCTAssertTrue(source.waitForExistence(timeout: 8))
