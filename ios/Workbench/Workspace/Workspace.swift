@@ -33,6 +33,53 @@ final class Workspace: ObservableObject {
     var anyDirty: Bool { buffers.values.contains { $0.dirty } }
     // Programmatic edits (find/replace and completion) advance the revision so
     // the native editor can distinguish them from its own delegate callbacks.
+    @Published var externalNames: [String: String] = [:]
+    private var journals: [[String]: Task<Void, Never>] = [:]
+    private var autosaves: [[String]: Task<Void, Never>] = [:]
+    private var writes: [[String]: Task<Void, Error>] = [:]
+    private var cursors: [[String]: Task<Void, Never>] = [:]
+
+    private func remember(_ path: [String], _ range: NSRange) {
+        cursors[path]?.cancel()
+        cursors[path] = Task {
+            do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
+            UserDefaults.standard.set([range.location, range.length], forKey: "cursor/" + path.joined(separator: "/"))
+            cursors[path] = nil
+        }
+    }
+
+    private func changed(_ path: [String]) {
+        if journals[path] == nil {
+            journals[path] = Task {
+                do { try await Task.sleep(nanoseconds: 250_000_000) } catch { return }
+                journals[path] = nil
+                guard let b = buffers[path], b.dirty else { return }
+                do { try await disk.checkpoint(.init(text: b.text, baseline: b.baseline), path: path) }
+                catch { self.error = error.localizedDescription }
+            }
+        }
+        autosaves[path]?.cancel()
+        autosaves[path] = Task {
+            do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
+            autosaves[path] = nil
+            do { try await saveBuffer(path) } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    func flushDrafts() async throws {
+        for path in tabs {
+            if let b = buffers[path], b.dirty {
+                try await disk.checkpoint(.init(text: b.text, baseline: b.baseline), path: path)
+            }
+        }
+    }
+
+    func openExternal(_ url: URL) async throws {
+        let id = try await disk.register(url)
+        try await refreshProjects()
+        try await open(id)
+    }
+
     func edit(_ path: [String], text: String) {
         guard var buffer = buffers[path], !buffer.text.utf8.elementsEqual(text.utf8) else { return }
         objectWillChange.send()
@@ -41,6 +88,7 @@ final class Workspace: ObservableObject {
         buffer.large = text.utf16.count > SourceEditor.highlightLimit
         buffer.revision += 1
         buffers[path] = buffer
+        changed(path)
     }
     func nativeEdit(_ path: [String], text: String, range: NSRange?, length: Int) {
         guard var buffer = buffers[path] else { return }
@@ -49,13 +97,15 @@ final class Workspace: ObservableObject {
         buffer.text = text
         buffer.dirty = true
         buffer.large = large
-        if let range { buffer.selection = range }
+        if let range { buffer.selection = range; remember(path, range) }
         buffers[path] = buffer
+        changed(path)
     }
     func select(_ path: [String], range: NSRange, native: Bool = false) {
         guard var buffer = buffers[path], buffer.selection != range else { return }
         if !native || !buffer.large { objectWillChange.send() }
         buffer.selection = range
+        remember(path, range)
         buffers[path] = buffer
     }
     func activate(_ path: [String]) {
@@ -79,7 +129,12 @@ final class Workspace: ObservableObject {
         persistTabs()
     }
     func reload(_ path: [String]) async throws {
+        autosaves[path]?.cancel()
+        journals[path]?.cancel()
+        journals[path] = nil
+        if let write = writes[path] { _ = try? await write.value }
         let value = try await disk.read(path)
+        try await disk.discardDraft(path)
         objectWillChange.send()
         buffers[path] = Buffer(text: value, baseline: value, revision: (buffers[path]?.revision ?? 0) + 1)
     }
@@ -114,11 +169,13 @@ final class Workspace: ObservableObject {
 
     func refreshProjects() async throws {
         projects = try await disk.entries([])
-        recent.removeAll { name in !projects.contains { $0.name == name } }
+        externalNames = await disk.externalNames()
+        recent.removeAll { name in externalNames[name] == nil && !projects.contains { $0.name == name } }
         UserDefaults.standard.set(recent, forKey: "recent")
     }
 
     func open(_ name: String) async throws {
+        try await disk.mount(name)
         let entries = try await disk.entries([name])
         clearFile()
         project = name
@@ -131,6 +188,14 @@ final class Workspace: ObservableObject {
     }
 
     func close() async throws {
+        for path in tabs {
+            autosaves[path]?.cancel()
+            journals[path]?.cancel()
+            journals[path] = nil
+            if let write = writes[path] { _ = try? await write.value }
+            try await disk.discardDraft(path)
+        }
+        await disk.unmount()
         try await refreshProjects()
         clearFile()
         project = nil
@@ -155,24 +220,53 @@ final class Workspace: ObservableObject {
     func load(_ path: [String]) async throws {
         if buffers[path] == nil {
             guard tabs.count < 20 else { throw DiskError.tabs }
-            let contents = try await disk.read(path)
-            buffers[path] = Buffer(text: contents, baseline: contents)
+            let draft = try await disk.draft(path)
+            var buffer: Buffer
+            if let draft {
+                let saved = try? await disk.read(path)
+                let alreadySaved = saved?.utf8.elementsEqual(draft.text.utf8) == true
+                buffer = Buffer(text: draft.text, baseline: alreadySaved ? draft.text : draft.baseline)
+                buffer.dirty = !alreadySaved
+                if alreadySaved { try await disk.discardDraft(path) }
+                else { self.error = "Recovered unsaved edits to " + (path.last ?? "file") + ". Review and save." }
+            } else {
+                let contents = try await disk.read(path)
+                buffer = Buffer(text: contents, baseline: contents)
+            }
+            if let cursor = UserDefaults.standard.array(forKey: "cursor/" + path.joined(separator: "/")) as? [Int], cursor.count == 2 {
+                let length = buffer.text.utf16.count
+                let start = min(max(0, cursor[0]), length)
+                buffer.selection = NSRange(location: start, length: min(max(0, cursor[1]), length - start))
+            }
+            buffers[path] = buffer
             tabs.append(path)
         }
         activate(path)
     }
 
     func save() async throws {
-        for path in tabs {
-            guard let buffer = buffers[path], buffer.dirty else { continue }
-            // Always retain the disk conflict check, even if undo returned to baseline.
+        for path in tabs { try await saveBuffer(path) }
+    }
+
+    private func saveBuffer(_ path: [String]) async throws {
+        while let write = writes[path] { try await write.value }
+        guard let buffer = buffers[path], buffer.dirty else { return }
+        let write = Task { @MainActor in
+            defer { writes[path] = nil }
             try await disk.save(buffer.text, path: path, baseline: buffer.baseline)
-            guard var current = buffers[path] else { continue }
+            guard var current = buffers[path] else { return }
             objectWillChange.send()
             current.baseline = buffer.text
             current.dirty = !current.text.utf8.elementsEqual(buffer.text.utf8)
             buffers[path] = current
+            if current.dirty {
+                try await disk.checkpoint(.init(text: current.text, baseline: current.baseline), path: path)
+            } else {
+                try await disk.discardDraft(path)
+            }
         }
+        writes[path] = write
+        try await write.value
     }
 
     func create(parent: [String], name: String, folder: Bool) async throws {

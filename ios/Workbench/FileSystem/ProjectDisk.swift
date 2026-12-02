@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 enum DiskError: String, LocalizedError {
     case name = "Use a single name without slashes, leading dots, or surrounding spaces."
@@ -32,10 +33,86 @@ actor ProjectDisk {
         root = documents.appendingPathComponent("Projects", isDirectory: true)
     }
 
+    struct Draft: Codable {
+        let text: String
+        let baseline: String
+    }
+
+    private func journalURL(_ path: [String]) throws -> URL {
+        let support = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                 appropriateFor: nil, create: true)
+        let directory = support.appendingPathComponent("EditorRecovery", isDirectory: true)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let digest = SHA256.hash(data: try JSONEncoder().encode(path))
+        return directory.appendingPathComponent(digest.map { String(format: "%02x", $0) }.joined())
+    }
+
+    func checkpoint(_ draft: Draft, path: [String]) throws {
+        try JSONEncoder().encode(draft).write(to: journalURL(path), options: .atomic)
+    }
+
+    func draft(_ path: [String]) throws -> Draft? {
+        let url = try journalURL(path)
+        guard fm.fileExists(atPath: url.path) else { return nil }
+        return try JSONDecoder().decode(Draft.self, from: Data(contentsOf: url))
+    }
+
+    func discardDraft(_ path: [String]) throws {
+        let url = try journalURL(path)
+        if fm.fileExists(atPath: url.path) { try fm.removeItem(at: url) }
+    }
+
+    private var mounted: (id: String, url: URL)?
+    private var bookmarks: [String: Data] {
+        get { UserDefaults.standard.dictionary(forKey: "externalBookmarks") as? [String: Data] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: "externalBookmarks") }
+    }
+
+    func register(_ url: URL) throws -> String {
+        guard url.startAccessingSecurityScopedResource() else { throw CocoaError(.fileReadNoPermission) }
+        defer { url.stopAccessingSecurityScopedResource() }
+        for (id, data) in bookmarks {
+            var stale = false
+            if let previous = try? URL(resolvingBookmarkData: data, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale),
+               previous.standardizedFileURL == url.standardizedFileURL {
+                bookmarks[id] = try url.bookmarkData(options: [.minimalBookmark], includingResourceValuesForKeys: nil, relativeTo: nil)
+                return id
+            }
+        }
+        let id = ".external-" + UUID().uuidString
+        bookmarks[id] = try url.bookmarkData(options: [.minimalBookmark], includingResourceValuesForKeys: nil, relativeTo: nil)
+        var names = externalNames()
+        names[id] = url.lastPathComponent
+        UserDefaults.standard.set(names, forKey: "externalNames")
+        return id
+    }
+
+    func externalNames() -> [String: String] {
+        UserDefaults.standard.dictionary(forKey: "externalNames") as? [String: String] ?? [:]
+    }
+
+    func unmount() {
+        mounted?.url.stopAccessingSecurityScopedResource()
+        mounted = nil
+    }
+
+    func mount(_ id: String) throws {
+        unmount()
+        guard let data = bookmarks[id] else { return }
+        var stale = false
+        let url = try URL(resolvingBookmarkData: data, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale)
+        guard url.startAccessingSecurityScopedResource() else { throw CocoaError(.fileReadNoPermission) }
+        mounted = (id, url)
+        if stale {
+            bookmarks[id] = try url.bookmarkData(options: [.minimalBookmark], includingResourceValuesForKeys: nil, relativeTo: nil)
+        }
+    }
+
     private func checked(_ path: [String]) throws -> URL {
-        var url = root
+        let external = mounted != nil && mounted?.id == path.first
+        var url = external ? mounted!.url : root
         try rejectLink(url)
-        for part in path {
+        for part in path.dropFirst(external ? 1 : 0) {
             guard !part.isEmpty, !part.hasPrefix("."), !part.contains("/"), !part.contains("\0"),
                   part == part.trimmingCharacters(in: .whitespacesAndNewlines)
             else { throw DiskError.name }
@@ -61,7 +138,7 @@ actor ProjectDisk {
     }
 
     func create(_ path: [String], folder: Bool) throws {
-        guard !path.isEmpty else { throw DiskError.name }
+        guard !path.isEmpty, path.count > 1 || path.first != mounted?.id else { throw DiskError.name }
         let url = try checked(path)
         if folder {
             guard !fm.fileExists(atPath: url.path) else { throw CocoaError(.fileWriteFileExists) }
@@ -70,13 +147,13 @@ actor ProjectDisk {
     }
 
     func rename(_ path: [String], to name: String) throws {
-        guard !path.isEmpty else { throw DiskError.name }
+        guard !path.isEmpty, path.count > 1 || path.first != mounted?.id else { throw DiskError.name }
         let target = try checked(Array(path.dropLast()) + [name])
         try fm.moveItem(at: checked(path), to: target)
     }
 
     func delete(_ path: [String]) throws {
-        guard !path.isEmpty else { throw DiskError.name }
+        guard !path.isEmpty, path.count > 1 || path.first != mounted?.id else { throw DiskError.name }
         try fm.removeItem(at: checked(path))
     }
 

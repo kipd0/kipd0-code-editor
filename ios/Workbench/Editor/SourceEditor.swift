@@ -1,7 +1,99 @@
 import SwiftUI
 import UIKit
 
+/// Uses TextKit's actual line fragments so a wrapped source line has one label.
+private final class NumberedEditor: UITextView, NSLayoutManagerDelegate {
+    private var starts = [0]
+    private let gutter = LineGutter()
+    var folded: NSRange?
+
+    func configure() {
+        gutter.editor = self
+        gutter.backgroundColor = .clear
+        gutter.isUserInteractionEnabled = false
+        addSubview(gutter)
+        layoutManager.delegate = self
+        refreshLines()
+    }
+
+    func refreshLines() {
+        let source = textStorage.string as NSString
+        starts = [0]
+        if source.length <= SourceEditor.highlightLimit {
+            var offset = 0
+            while offset < source.length {
+                var end = 0, contents = 0
+                source.getLineStart(nil, end: &end, contentsEnd: &contents, for: NSRange(location: offset, length: 0))
+                if contents < end { starts.append(end) }
+                offset = end
+            }
+        }
+        gutter.setNeedsDisplay()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        gutter.frame = CGRect(x: bounds.minX, y: bounds.minY, width: textContainerInset.left, height: bounds.height)
+        gutter.setNeedsDisplay()
+    }
+
+    func drawNumbers() {
+        guard textStorage.length <= SourceEditor.highlightLimit else { return }
+        let origin = textContainerInset
+        let visible = CGRect(x: 0, y: bounds.minY - origin.top, width: bounds.width, height: bounds.height)
+        let manager = layoutManager
+        let glyphs = manager.glyphRange(forBoundingRect: visible, in: textContainer)
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: UIFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular),
+            .foregroundColor: UIColor.secondaryLabel
+        ]
+        func label(_ line: Int, _ y: CGFloat) {
+            let value = String(line) as NSString
+            value.draw(at: CGPoint(x: origin.left - value.size(withAttributes: attributes).width - 4,
+                                   y: y + origin.top - bounds.minY), withAttributes: attributes)
+        }
+        manager.enumerateLineFragments(forGlyphRange: glyphs) { _, used, _, range, _ in
+            let index = manager.characterIndexForGlyph(at: range.location)
+            var lo = 0, hi = self.starts.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if self.starts[mid] < index { lo = mid + 1 } else { hi = mid }
+            }
+            if lo < self.starts.count, self.starts[lo] == index { label(lo + 1, used.minY) }
+        }
+        if starts.last == textStorage.length { label(starts.count, manager.extraLineFragmentRect.minY) }
+    }
+
+    func setFold(_ range: NSRange?) {
+        let affected = folded ?? range
+        folded = range
+        if let affected {
+            layoutManager.invalidateGlyphs(forCharacterRange: affected, changeInLength: 0, actualCharacterRange: nil)
+            setNeedsLayout()
+        }
+    }
+
+    func layoutManager(_ layoutManager: NSLayoutManager, shouldGenerateGlyphs glyphs: UnsafePointer<CGGlyph>,
+                       properties props: UnsafePointer<NSLayoutManager.GlyphProperty>, characterIndexes indexes: UnsafePointer<Int>,
+                       font: UIFont, forGlyphRange range: NSRange) -> Int {
+        guard let folded else { return 0 }
+        var properties = Array(UnsafeBufferPointer(start: props, count: range.length))
+        for i in properties.indices where NSLocationInRange(indexes[i], folded) { properties[i] = .null }
+        properties.withUnsafeBufferPointer { values in
+            layoutManager.setGlyphs(glyphs, properties: values.baseAddress!, characterIndexes: indexes, font: font, forGlyphRange: range)
+        }
+        return range.length
+    }
+}
+
+private final class LineGutter: UIView {
+    weak var editor: NumberedEditor?
+    override func draw(_ rect: CGRect) { editor?.drawNumbers() }
+}
+
 struct SourceEditor: UIViewRepresentable {
+    static let command = Notification.Name("WorkbenchEditorCommand")
+    let symbols: String
     static let highlightLimit = 150_000
     let text: String
     let selection: NSRange
@@ -14,6 +106,144 @@ struct SourceEditor: UIViewRepresentable {
     let primary: Bool
 
     final class Coordinator: NSObject, UITextViewDelegate {
+        weak var editor: UITextView?
+        private var inserting = false
+
+        func attach(_ view: UITextView) {
+            editor = view
+            NotificationCenter.default.addObserver(self, selector: #selector(command(_:)), name: SourceEditor.command, object: nil)
+        }
+
+        @objc private func command(_ notification: Notification) {
+            guard parent.primary, let view = editor, view.markedTextRange == nil else { return }
+            switch notification.object as? String {
+            case "Toggle Comment": comment(view)
+            case "Fold / Unfold": toggleFold(view)
+            case "Unfold": (view as? NumberedEditor)?.setFold(nil)
+            default: break
+            }
+        }
+
+        private func toggleFold(_ view: UITextView) {
+            guard let numbered = view as? NumberedEditor, view.textStorage.length <= SourceEditor.highlightLimit else { return }
+            if numbered.folded != nil { numbered.setFold(nil); return }
+            let source = view.textStorage.string as NSString
+            let line = source.lineRange(for: NSRange(location: view.selectedRange.location, length: 0))
+            let start = NSMaxRange(line)
+            var end = NSMaxRange(view.selectedRange)
+            if end <= start {
+                let header = source.substring(with: line)
+                let indent = header.prefix { $0 == " " || $0 == "\t" }.count
+                end = start
+                while end < source.length {
+                    let next = source.lineRange(for: NSRange(location: end, length: 0))
+                    let text = source.substring(with: next)
+                    if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                       text.prefix(while: { $0 == " " || $0 == "\t" }).count <= indent { break }
+                    end = NSMaxRange(next)
+                }
+            }
+            guard end > start else { UIAccessibility.post(notification: .announcement, argument: "Select multiple lines or place the cursor on an indented block header."); return }
+            view.selectedRange = NSRange(location: line.location, length: 0)
+            numbered.setFold(NSRange(location: start, length: end - start))
+        }
+
+        private func replace(_ view: UITextView, _ range: NSRange, _ value: String, caret: Int? = nil) {
+            inserting = true
+            defer { inserting = false }
+            view.selectedRange = range
+            view.insertText(value)
+            if let caret { view.selectedRange = NSRange(location: caret, length: 0) }
+        }
+
+        private func comment(_ view: UITextView) {
+            let source = view.textStorage.string as NSString
+            let selection = view.selectedRange
+            let lines = source.lineRange(for: NSRange(location: selection.location, length: max(0, selection.length - 1)))
+            let ext = (parent.filename as NSString).pathExtension.lowercased()
+            let prefix: String
+            let suffix: String
+            switch ext {
+            case "html", "htm", "md", "markdown": (prefix, suffix) = ("<!-- ", " -->")
+            case "css": (prefix, suffix) = ("/* ", " */")
+            case "py", "sh", "bash", "zsh", "yaml", "yml", "toml": (prefix, suffix) = ("# ", "")
+            case "sql": (prefix, suffix) = ("-- ", "")
+            default: (prefix, suffix) = ("// ", "")
+            }
+            var pieces: [(String, String)] = []
+            var offset = lines.location
+            repeat {
+                var end = 0, contents = 0
+                source.getLineStart(nil, end: &end, contentsEnd: &contents, for: NSRange(location: offset, length: 0))
+                pieces.append((source.substring(with: NSRange(location: offset, length: contents - offset)),
+                               source.substring(with: NSRange(location: contents, length: end - contents))))
+                offset = end
+            } while offset < NSMaxRange(lines)
+            let remove = pieces.allSatisfy { $0.0.hasPrefix(prefix) && $0.0.hasSuffix(suffix) }
+            let value = pieces.map { body, ending in
+                (remove ? String(body.dropFirst(prefix.count).dropLast(suffix.count)) : prefix + body + suffix) + ending
+            }.joined()
+            replace(view, lines, value)
+            view.selectedRange = NSRange(location: lines.location, length: value.utf16.count)
+        }
+
+        func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText value: String) -> Bool {
+            (view as? NumberedEditor)?.setFold(nil)
+            guard !inserting, view.markedTextRange == nil, view.undoManager?.isUndoing != true, view.undoManager?.isRedoing != true else { return true }
+            let source = view.textStorage.string as NSString
+            if value == "\n" {
+                let line = source.lineRange(for: NSRange(location: range.location, length: 0))
+                let length = min(256, range.location - line.location)
+                let leading = source.substring(with: NSRange(location: line.location, length: length)).prefix { $0 == " " || $0 == "\t" }
+                let previous = range.location > 0 ? source.character(at: range.location - 1) : 0
+                let indent = String(leading) + ([123, 91, 58].contains(previous) ? "    " : "")
+                let crlf = NSMaxRange(line) >= 2 && source.character(at: NSMaxRange(line)-2) == 13 && source.character(at: NSMaxRange(line)-1) == 10
+                if !indent.isEmpty || crlf { replace(view, range, (crlf ? "\r\n" : "\n") + indent); return false }
+            }
+            let pairs = ["(": ")", "[": "]", "{": "}", "\"": "\"", "'": "'"]
+            if pairs.values.contains(value), range.length == 0, range.location < source.length,
+               source.substring(with: NSRange(location: range.location, length: 1)) == value {
+                view.selectedRange = NSRange(location: range.location + 1, length: 0)
+                return false
+            }
+            if let close = pairs[value] {
+                let selected = source.substring(with: range)
+                replace(view, range, value + selected + close, caret: range.location + 1 + range.length)
+                return false
+            }
+            return true
+        }
+
+        func accessory(_ view: UITextView, symbols: String) {
+            let bar = UIToolbar()
+            func item(_ title: String, _ action: @escaping () -> Void) -> UIBarButtonItem {
+                UIBarButtonItem(title: title, primaryAction: UIAction { _ in action() })
+            }
+            var items = [item("Tab") { [weak view] in view?.insertText("    ") }]
+            for symbol in symbols.split(separator: " ").prefix(6) {
+                items.append(item(String(symbol)) { [weak view] in view?.insertText(String(symbol)) })
+            }
+            let snippets = ["if", "for", "function"].map { name in
+                UIAction(title: name) { [weak self, weak view] _ in
+                    guard let self, let view else { return }
+                    let python = self.parent.filename.lowercased().hasSuffix(".py")
+                    let rust = self.parent.filename.lowercased().hasSuffix(".rs")
+                    let swift = self.parent.filename.lowercased().hasSuffix(".swift")
+                    let value: String
+                    switch name {
+                    case "if": value = python ? "if condition:\n    pass" : "if condition {\n    \n}"
+                    case "for": value = python ? "for item in items:\n    pass" : "for item in items {\n    \n}"
+                    default: value = python ? "def name():\n    pass" : (rust ? "fn" : swift ? "func" : "function") + " name() {\n    \n}"
+                    }
+                    self.replace(view, view.selectedRange, value)
+                }
+            }
+            items.append(UIBarButtonItem(title: "Snippets", menu: UIMenu(children: snippets)))
+            bar.items = items
+            bar.sizeToFit()
+            view.inputAccessoryView = bar
+        }
+
         var parent: SourceEditor
         private var work: DispatchWorkItem?
         private var rendering = false
@@ -26,6 +256,7 @@ struct SourceEditor: UIViewRepresentable {
             guard !rendering else { return }
             let range = view.markedTextRange == nil ? view.selectedRange : nil
             lastNativeSelection = range
+            (view as? NumberedEditor)?.refreshLines()
             parent.onEdit(view.text, range, view.textStorage.length)
             let large = view.textStorage.length > SourceEditor.highlightLimit
             if !large || renderedLarge != large { schedule(view) }
@@ -46,7 +277,9 @@ struct SourceEditor: UIViewRepresentable {
                 let revisionChanged = appliedRevision != parent.revision
                 if appliedRevision != nil, revisionChanged {
                     rendering = true
+                    (view as? NumberedEditor)?.setFold(nil)
                     view.text = parent.text
+                    (view as? NumberedEditor)?.refreshLines()
                     rendering = false
                     renderedLarge = nil
                     schedule(view)
@@ -110,11 +343,13 @@ struct SourceEditor: UIViewRepresentable {
     }
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> UITextView {
-        let view = UITextView()
+        let view: UITextView = text.utf16.count > Self.highlightLimit ? UITextView() : NumberedEditor(usingTextLayoutManager: false)
+        context.coordinator.attach(view)
+        context.coordinator.accessory(view, symbols: symbols)
         view.delegate = context.coordinator
         view.accessibilityIdentifier = primary ? "source" : "source.secondary"
         view.accessibilityLabel = primary ? "Source code" : "Split source code"
-        view.textContainerInset = UIEdgeInsets(top: 16, left: 12, bottom: 32, right: 12)
+        view.textContainerInset = UIEdgeInsets(top: 16, left: view is NumberedEditor ? 42 : 12, bottom: 32, right: 12)
         view.autocorrectionType = .no
         view.autocapitalizationType = .none
         view.smartQuotesType = .no
@@ -124,9 +359,11 @@ struct SourceEditor: UIViewRepresentable {
         view.alwaysBounceVertical = true
         view.font = .monospacedSystemFont(ofSize: size, weight: .regular)
         view.text = text
+        (view as? NumberedEditor)?.configure()
         return view
     }
     func updateUIView(_ view: UITextView, context: Context) {
+        if context.coordinator.parent.symbols != symbols { context.coordinator.accessory(view, symbols: symbols); view.reloadInputViews() }
         context.coordinator.parent = self
         context.coordinator.update(view)
     }

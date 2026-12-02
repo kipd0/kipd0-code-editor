@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 private enum Naming {
     case create([String], Bool), rename([String])
@@ -13,6 +14,7 @@ private enum Naming {
 struct WorkbenchView: View {
     @StateObject private var model = Workspace()
     @Environment(\.horizontalSizeClass) private var width
+    @AppStorage("codingSymbols") private var symbols = "{ ( [ : ="
     @AppStorage("fontSize") private var size = 15.0
     @AppStorage("editorTheme") private var theme = "System"
     @State private var searchMode: String?
@@ -21,6 +23,8 @@ struct WorkbenchView: View {
     @State private var hits: [SearchHit] = []
     @State private var searching = false
     @State private var searchError: String?
+    @Environment(\.scenePhase) private var phase
+    @State private var importing = false
     @State private var settings = false
     @State private var sidebar = true
     @State private var compactExplorer = true
@@ -40,12 +44,13 @@ struct WorkbenchView: View {
                     } label: { Image(systemName: "sidebar.left") }.accessibilityLabel("Toggle explorer")
                 }
                 Image(systemName: "chevron.left.forwardslash.chevron.right").foregroundStyle(.tint)
-                Text(model.project ?? "kipd0").bold().lineLimit(1)
+                Text(model.project.map { model.externalNames[$0] ?? $0 } ?? "kipd0").bold().lineLimit(1)
                 Spacer()
                 if model.busy { ProgressView() }
                 if model.project != nil {
                     Button("Projects") { model.run { try await model.save(); try await model.close(); selection = nil } }
                     Menu {
+                        Button("Command Palette") { beginSearch("Command Palette") }.keyboardShortcut("p", modifiers: [.command, .shift])
                         Button("Quick Open") { beginSearch("Quick Open") }.keyboardShortcut("p")
                         Button("Project Search") { beginSearch("Project Search") }.keyboardShortcut("f", modifiers: [.command, .shift])
                         Button("Toggle Explorer") {
@@ -69,6 +74,17 @@ struct WorkbenchView: View {
         }
         .disabled(model.busy)
         .task { model.run { try await model.start() } }
+        .onChange(of: phase) { phase in
+            if phase != .active { Task {
+                do { try await model.flushDrafts() } catch { model.error = error.localizedDescription }
+            } }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.folder]) { result in
+            switch result {
+            case .success(let url): model.run { try await model.openExternal(url); compactExplorer = true }
+            case .failure(let error): if (error as NSError).code != NSUserCancelledError { model.error = error.localizedDescription }
+            }
+        }
         .sheet(isPresented: $settings) { Preferences() }
         .sheet(isPresented: Binding(get: { searchMode != nil }, set: { if !$0 { searchMode = nil } })) {
             searchPanel
@@ -114,12 +130,16 @@ struct WorkbenchView: View {
     private var library: some View {
         List {
             Section {
+                Button("Open External Folder…") { importing = true }
                 Button { prompt(.create([], true)) } label: { Label("New Project", systemImage: "folder.badge.plus") }
             } header: { Text("Workspace").font(.largeTitle.bold()).textCase(nil).foregroundStyle(.primary) }
             if !model.recent.isEmpty {
                 Section("Recent projects") {
                     ForEach(model.recent, id: \.self) { project in projectButton(project) }
                 }
+            }
+            if !model.externalNames.isEmpty {
+                Section("External folders") { ForEach(model.externalNames.keys.sorted(), id: \.self) { projectButton($0) } }
             }
             Section("All projects") {
                 if model.projects.isEmpty { Text("Create a project to start editing.").foregroundStyle(.secondary) }
@@ -136,7 +156,7 @@ struct WorkbenchView: View {
 
     private func projectButton(_ project: String) -> some View {
         Button { model.run { try await model.open(project); compactExplorer = true } }
-        label: { Label(project, systemImage: "folder") }
+        label: { Label(model.externalNames[project] ?? project, systemImage: "folder") }
     }
 
     private func management(_ entry: Entry) -> some View {
@@ -167,7 +187,7 @@ struct WorkbenchView: View {
             HStack {
                 Button { selection = nil } label: { Image(systemName: "house") }
                     .accessibilityLabel("Select project root")
-                Text(selected?.name ?? project).font(.caption).lineLimit(1)
+                Text(selected?.name ?? model.externalNames[project] ?? project).font(.caption).lineLimit(1)
                 Spacer()
                 if let selected {
                     Button { prompt(.rename(selected.path)) } label: { Image(systemName: "pencil") }
@@ -214,7 +234,22 @@ struct WorkbenchView: View {
             VStack {
                 TextField("Search", text: $query).textFieldStyle(.roundedBorder).padding(.horizontal)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
-                if searchMode == "Find in File" {
+                if searchMode == "Go to Line" {
+                    Button("Go") { goToLine() }.disabled(Int(query) == nil)
+                } else if searchMode == "Command Palette" {
+                    let commands = ["Quick Open", "Project Search"] + (model.file == nil ? [] : ["Find in File", "Go to Line", "Save", "Toggle Comment", "Fold / Unfold"])
+                    List(commands.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }, id: \.self) { command in
+                        Button(command) {
+                            switch command {
+                            case "Save": searchMode = nil; model.run { try await model.save() }
+                            case "Toggle Comment", "Fold / Unfold":
+                                searchMode = nil
+                                editorCommand(command)
+                            default: beginSearch(command)
+                            }
+                        }
+                    }
+                } else if searchMode == "Find in File" {
                     TextField("Replace with", text: $replacement).textFieldStyle(.roundedBorder).padding(.horizontal)
                     Button("Find Next") { findNext(replace: false) }.disabled(query.isEmpty)
                     Button("Replace Next") { findNext(replace: true) }.disabled(query.isEmpty)
@@ -252,8 +287,8 @@ struct WorkbenchView: View {
             }
             .navigationTitle(searchMode ?? "Search")
             .toolbar { Button("Done") { searchMode = nil } }
-            .task(id: query) {
-                guard let mode = searchMode, mode != "Find in File" else { return }
+            .task(id: (searchMode ?? "") + ":" + query) {
+                guard let mode = searchMode, ["Quick Open", "Project Search"].contains(mode) else { return }
                 searching = true
                 do {
                     try await Task.sleep(nanoseconds: 250_000_000)
@@ -270,6 +305,29 @@ struct WorkbenchView: View {
             }
         }
     }
+    private func editorCommand(_ command: String) {
+        NotificationCenter.default.post(name: SourceEditor.command, object: command)
+    }
+
+    private func goToLine() {
+        guard let path = model.file, let number = Int(query), number > 0 else { searchError = "Enter a positive line number."; return }
+        let source = model.text as NSString
+        var offset = 0
+        var line = 1
+        while line < number, offset < source.length {
+            var end = 0, contents = 0
+            source.getLineStart(nil, end: &end, contentsEnd: &contents, for: NSRange(location: offset, length: 0))
+            guard end > contents else { break }
+            offset = end
+            line += 1
+        }
+        guard line == number else { searchError = "Line exceeds the file length."; return }
+        editorCommand("Unfold")
+        model.select(path, range: NSRange(location: offset, length: 0))
+        compactExplorer = false
+        searchMode = nil
+    }
+
     private func findNext(replace: Bool) {
         guard let path = model.file, let buffer = model.buffers[path], !query.isEmpty else { return }
         let ns = buffer.text as NSString
@@ -297,7 +355,7 @@ struct WorkbenchView: View {
                     Button { model.secondary = nil } label: { Image(systemName: "xmark") }.accessibilityLabel("Close split")
                 }.padding(8)
             }
-            SourceEditor(text: buffer?.text ?? "",
+            SourceEditor(symbols: symbols, text: buffer?.text ?? "",
                          selection: buffer?.selection ?? NSRange(location: 0, length: 0),
                          revision: buffer?.revision ?? 0,
                          onEdit: { model.nativeEdit(path, text: $0, range: $1, length: $2) },
@@ -347,9 +405,12 @@ struct WorkbenchView: View {
                 HStack {
                     Text(file.dropFirst().joined(separator: " / ")).font(.subheadline.monospaced()).lineLimit(1).truncationMode(.middle)
                     Spacer()
-                    Button("Save") { model.run { try await model.save() } }.keyboardShortcut("s").disabled(!model.anyDirty)
+                    Button("Save") { model.run { try await model.save() } }.keyboardShortcut("s")
                     Menu {
                         Button("Find / Replace") { beginSearch("Find in File") }.keyboardShortcut("f")
+                        Button("Go to Line") { beginSearch("Go to Line") }.keyboardShortcut("l")
+                        Button("Toggle Comment") { editorCommand("Toggle Comment") }.keyboardShortcut("/")
+                        Button("Fold / Unfold") { editorCommand("Fold / Unfold") }.disabled(model.buffers[file]?.large == true)
                         Button("Close Tab") { model.run { try await model.closeTab(file) } }.keyboardShortcut("w")
                         Button("Reload from Disk") { discarding = true }
                         if model.anyDirty { Button("Close Without Saving", role: .destructive) { closing = true } }
