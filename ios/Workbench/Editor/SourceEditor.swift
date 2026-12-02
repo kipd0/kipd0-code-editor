@@ -6,6 +6,19 @@ private final class NumberedEditor: UITextView, NSLayoutManagerDelegate, NSTextS
     private var starts = [0]
     private let gutter = LineGutter()
     var folded: NSRange?
+    private var markers: [(NSRange, UIView)] = []
+
+    func markSelections(_ ranges: [NSRange]) {
+        markers.forEach { $0.1.removeFromSuperview() }
+        markers = ranges.map { range in
+            let marker = UIView()
+            marker.isUserInteractionEnabled = false
+            marker.backgroundColor = tintColor
+            addSubview(marker)
+            return (range, marker)
+        }
+        setNeedsLayout()
+    }
 
     func configure() {
         gutter.editor = self
@@ -68,6 +81,11 @@ private final class NumberedEditor: UITextView, NSLayoutManagerDelegate, NSTextS
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        for (range, marker) in markers {
+            if let position = position(from: beginningOfDocument, offset: NSMaxRange(range)) {
+                marker.frame = caretRect(for: position)
+            }
+        }
         gutter.frame = CGRect(x: bounds.minX, y: bounds.minY, width: textContainerInset.left, height: bounds.height)
         gutter.setNeedsDisplay()
     }
@@ -83,7 +101,8 @@ private final class NumberedEditor: UITextView, NSLayoutManagerDelegate, NSTextS
             .foregroundColor: UIColor.secondaryLabel
         ]
         func label(_ line: Int, _ y: CGFloat) {
-            let value = String(line) as NSString
+            let header = folded.map { line < starts.count && NSLocationInRange(starts[line], $0) && !NSLocationInRange(starts[line - 1], $0) } ?? false
+            let value = (String(line) + (header ? " ▸" : "")) as NSString
             value.draw(at: CGPoint(x: origin.left - value.size(withAttributes: attributes).width - 4,
                                    y: y + origin.top - bounds.minY), withAttributes: attributes)
         }
@@ -139,11 +158,18 @@ struct SourceEditor: UIViewRepresentable {
     let filename: String
     let theme: String
     let primary: Bool
+    let notify: (String) -> Void
 
     final class Coordinator: NSObject, UITextViewDelegate {
         weak var editor: UITextView?
         private var inserting = false
-        private var extraSelections: [NSRange] = []
+        private var extraSelections: [NSRange] = [] {
+            didSet {
+                if !extraSelections.isEmpty || !oldValue.isEmpty {
+                    (editor as? NumberedEditor)?.markSelections(extraSelections)
+                }
+            }
+        }
 
         func attach(_ view: UITextView) {
             editor = view
@@ -153,6 +179,12 @@ struct SourceEditor: UIViewRepresentable {
         @objc private func command(_ notification: Notification) {
             guard parent.primary, let view = editor, view.markedTextRange == nil else { return }
             switch notification.object as? String {
+            case "Format JSON":
+                do {
+                    let formatted = try CodeLex.formatJSON(view.text)
+                    replace(view, NSRange(location: 0, length: view.textStorage.length), formatted,
+                            caret: min(view.selectedRange.location, formatted.utf16.count))
+                } catch { parent.notify(error.localizedDescription) }
             case "Add Cursor":
                 guard view.textStorage.length <= SourceEditor.highlightLimit, extraSelections.count < 32,
                       !extraSelections.contains(view.selectedRange) else { return }
@@ -204,7 +236,7 @@ struct SourceEditor: UIViewRepresentable {
                     index += step
                 }
             }
-            UIAccessibility.post(notification: .announcement, argument: "No matching delimiter")
+            parent.notify("Place the cursor beside a matching bracket or quote.")
         }
 
         private func toggleFold(_ view: UITextView) {
@@ -226,7 +258,7 @@ struct SourceEditor: UIViewRepresentable {
                     end = NSMaxRange(next)
                 }
             }
-            guard end > start else { UIAccessibility.post(notification: .announcement, argument: "Select multiple lines or place the cursor on an indented block header."); return }
+            guard end > start else { parent.notify("Select multiple lines or place the cursor on an indented block header."); return }
             view.selectedRange = NSRange(location: line.location, length: 0)
             numbered.setFold(NSRange(location: start, length: end - start))
         }
@@ -350,12 +382,20 @@ struct SourceEditor: UIViewRepresentable {
                     let python = self.parent.filename.lowercased().hasSuffix(".py")
                     let rust = self.parent.filename.lowercased().hasSuffix(".rs")
                     let swift = self.parent.filename.lowercased().hasSuffix(".swift")
-                    let value: String
-                    switch name {
-                    case "if": value = python ? "if condition:\n    pass" : "if condition {\n    \n}"
-                    case "for": value = python ? "for item in items:\n    pass" : "for item in items {\n    \n}"
-                    default: value = python ? "def name():\n    pass" : (rust ? "fn" : swift ? "func" : "function") + " name() {\n    \n}"
+                    let ext = (self.parent.filename as NSString).pathExtension.lowercased()
+                    let java = ext == "java"
+                    let templates: [String: String]
+                    if python {
+                        templates = ["if": "if condition:\n    pass", "for": "for item in items:\n    pass", "function": "def name():\n    pass"]
+                    } else if rust || swift {
+                        templates = ["if": "if condition {\n    \n}", "for": "for item in items {\n    \n}",
+                                     "function": (rust ? "fn" : "func") + " name() {\n    \n}"]
+                    } else {
+                        templates = ["if": "if (condition) {\n    \n}",
+                                     "for": (java ? "for (var item : items)" : "for (const item of items)") + " {\n    \n}",
+                                     "function": (java ? "void" : "function") + " name() {\n    \n}"]
                     }
+                    guard let value = templates[name] else { return }
                     self.replace(view, view.selectedRange, value)
                 }
             }
@@ -436,8 +476,9 @@ struct SourceEditor: UIViewRepresentable {
         }
         private func highlight(_ view: UITextView) {
             let font = UIFont.monospacedSystemFont(ofSize: parent.size, weight: .regular)
-            let dark = parent.theme == "Dark" || (parent.theme == "System" && view.traitCollection.userInterfaceStyle == .dark)
+            let dark = parent.theme == "Dark" || (parent.theme == "System" && (view.superview?.traitCollection ?? view.traitCollection).userInterfaceStyle == .dark)
             let foreground: UIColor = dark ? .white : .black
+            view.overrideUserInterfaceStyle = parent.theme == "Dark" ? .dark : parent.theme == "Light" ? .light : .unspecified
             view.backgroundColor = dark ? UIColor(white: 0.1, alpha: 1) : .white
             view.keyboardAppearance = dark ? .dark : .light
             let storage = view.textStorage
@@ -492,6 +533,42 @@ struct SourceEditor: UIViewRepresentable {
 }
 
 enum CodeLex {
+    static func formatJSON(_ source: String) throws -> String {
+        let data = Data(source.utf8)
+        _ = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+        // Preserve spelling of keys, escapes and numbers, including integers that exceed UInt64.
+        let newline = source.contains("\r\n") ? "\r\n" : "\n"
+        var result = Data()
+        var depth = 0
+        var inString = false
+        var escaped = false
+        var previous: UInt8?
+        func line() { result.append(contentsOf: (newline + String(repeating: "  ", count: depth)).utf8) }
+        for byte in data {
+            guard result.count < ProjectDisk.limit else { throw DiskError.format }
+            if inString {
+                result.append(byte)
+                if escaped { escaped = false }
+                else if byte == 92 { escaped = true }
+                else if byte == 34 { inString = false }
+                continue
+            }
+            if [9, 10, 13, 32].contains(byte) { continue }
+            let closes = byte == 125 || byte == 93
+            let opened = previous == 123 || previous == 91
+            if closes { depth = max(0, depth - 1) }
+            if (closes && !opened) || (!closes && opened) || previous == 44 { line() }
+            result.append(byte)
+            if byte == 123 || byte == 91 { depth += 1 }
+            if byte == 58 { result.append(32) }
+            if byte == 34 { inString = true }
+            previous = byte
+        }
+        if source.hasSuffix("\n") || source.hasSuffix("\r\n") { result.append(contentsOf: newline.utf8) }
+        guard result.count <= ProjectDisk.limit else { throw DiskError.format }
+        return String(decoding: result, as: UTF8.self)
+    }
+
     static func words(_ filename: String) -> [String] {
         let ext = (filename as NSString).pathExtension.lowercased()
         let common = "if else for while return break continue switch case default true false null"

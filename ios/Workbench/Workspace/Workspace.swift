@@ -14,6 +14,7 @@ final class Workspace: ObservableObject {
         var selection = NSRange(location: 0, length: 0)
         // Conservative dirty flag: undoing to the original content is checked on save.
         var dirty = false
+        var changes = 0
         var revision = 0
         var large: Bool
         init(text: String, baseline: String, revision: Int = 0) {
@@ -49,20 +50,27 @@ final class Workspace: ObservableObject {
     }
 
     private func changed(_ path: [String]) {
-        if journals[path] == nil {
-            journals[path] = Task {
-                do { try await Task.sleep(nanoseconds: 250_000_000) } catch { return }
-                journals[path] = nil
-                guard let b = buffers[path], b.dirty else { return }
-                do { try await disk.checkpoint(.init(text: b.text, baseline: b.baseline), path: path) }
-                catch { self.error = error.localizedDescription }
-            }
-        }
+        scheduleJournal(path)
         autosaves[path]?.cancel()
         autosaves[path] = Task {
             do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
             autosaves[path] = nil
             do { try await saveBuffer(path) } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func scheduleJournal(_ path: [String]) {
+        guard journals[path] == nil else { return }
+        let delay: UInt64 = buffers[path]?.large == true ? 750_000_000 : 250_000_000
+        journals[path] = Task {
+            defer { if !Task.isCancelled { journals[path] = nil } }
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: delay) } catch { return }
+                guard let buffer = buffers[path], buffer.dirty else { return }
+                do { try await disk.checkpoint(.init(text: buffer.text, baseline: buffer.baseline), path: path) }
+                catch { self.error = error.localizedDescription; return }
+                if buffers[path]?.changes == buffer.changes { return }
+            }
         }
     }
 
@@ -84,6 +92,7 @@ final class Workspace: ObservableObject {
         guard var buffer = buffers[path], !buffer.text.utf8.elementsEqual(text.utf8) else { return }
         objectWillChange.send()
         buffer.text = text
+        buffer.changes += 1
         buffer.dirty = true
         buffer.large = text.utf16.count > SourceEditor.highlightLimit
         buffer.revision += 1
@@ -95,6 +104,7 @@ final class Workspace: ObservableObject {
         let large = length > SourceEditor.highlightLimit
         if !large || !buffer.dirty || buffer.large != large { objectWillChange.send() }
         buffer.text = text
+        buffer.changes += 1
         buffer.dirty = true
         buffer.large = large
         if let range { buffer.selection = range; remember(path, range) }

@@ -25,11 +25,13 @@ struct SearchHit: Identifiable {
 }
 
 actor ProjectDisk {
+    private let metadata: URL
     private let root: URL
     private let fm = FileManager.default
     static let limit = 2 * 1024 * 1024
 
-    init(documents: URL) {
+    init(documents: URL, metadata: URL? = nil) {
+        self.metadata = metadata ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         root = documents.appendingPathComponent("Projects", isDirectory: true)
     }
 
@@ -39,9 +41,7 @@ actor ProjectDisk {
     }
 
     private func journalURL(_ path: [String]) throws -> URL {
-        let support = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                 appropriateFor: nil, create: true)
-        let directory = support.appendingPathComponent("EditorRecovery", isDirectory: true)
+        let directory = metadata.appendingPathComponent("EditorRecovery", isDirectory: true)
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         let digest = SHA256.hash(data: try JSONEncoder().encode(path))
         return directory.appendingPathComponent(digest.map { String(format: "%02x", $0) }.joined())
@@ -110,7 +110,7 @@ actor ProjectDisk {
 
     private func checked(_ path: [String]) throws -> URL {
         let external = mounted != nil && mounted?.id == path.first
-        var url = external ? mounted!.url : root
+        var url = (external ? mounted?.url : nil) ?? root
         try rejectLink(url)
         for part in path.dropFirst(external ? 1 : 0) {
             guard !part.isEmpty, !part.hasPrefix("."), !part.contains("/"), !part.contains("\0"),
@@ -214,8 +214,7 @@ actor ProjectDisk {
     }
 
     private func versionsDirectory() throws -> URL {
-        let support = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        let directory = support.appendingPathComponent("EditorHistory", isDirectory: true)
+        let directory = metadata.appendingPathComponent("EditorHistory", isDirectory: true)
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory
     }
@@ -248,11 +247,12 @@ actor ProjectDisk {
             .sorted { ($0.1.contentModificationDate ?? .distantPast) > ($1.1.contentModificationDate ?? .distantPast) }
         var total = 0
         var count = 0
-        for (url, info) in newest {
+        for (index, record) in newest.enumerated() {
+            let (url, info) = record
             let same = url.lastPathComponent.hasPrefix(prefix)
             if same { count += 1 }
             let size = info.fileSize ?? 0
-            if same && count > 4 || total + size > 32 * 1024 * 1024 { try fm.removeItem(at: url) }
+            if index >= 128 || (same && count > 4) || total + size > 32 * 1024 * 1024 { try fm.removeItem(at: url) }
             else { total += size }
         }
     }

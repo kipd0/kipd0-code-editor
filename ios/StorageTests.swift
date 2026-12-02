@@ -13,7 +13,7 @@ struct StorageTests {
     static func main() async throws {
         let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: temporary) }
-        let disk = ProjectDisk(documents: temporary)
+        let disk = ProjectDisk(documents: temporary, metadata: temporary.appendingPathComponent("Metadata"))
         _ = try await disk.entries([])
         let project = ["Example-" + UUID().uuidString]
         let folder = project + ["Sources"]
@@ -40,7 +40,7 @@ struct StorageTests {
         guard try await disk.draft(recoveryPath) == nil else { throw Failed(message: "Draft removal") }
         // Simulate termination after the journal flush and a simultaneous Files edit.
         try await disk.checkpoint(.init(text: "recovered", baseline: content), path: file)
-        let reopened = ProjectDisk(documents: temporary)
+        let reopened = ProjectDisk(documents: temporary, metadata: temporary.appendingPathComponent("Metadata"))
         let external = "changed by another editor"
         try Data(external.utf8).write(to: projectURL.appendingPathComponent("Sources/main.swift"), options: .atomic)
         guard let recovered = try await reopened.draft(file) else { throw Failed(message: "Restart lost draft") }

@@ -27,6 +27,8 @@ struct WorkbenchView: View {
     @State private var versions: [URL] = []
     @State private var importing = false
     @State private var settings = false
+    @AppStorage("explorerWidth") private var explorerWidth = 260.0
+    @GestureState private var resizing: CGFloat = 0
     @State private var sidebar = true
     @State private var compactExplorer = true
     @State private var naming: Naming?
@@ -67,7 +69,17 @@ struct WorkbenchView: View {
                     if width == .compact {
                         if compactExplorer { explorer(project) } else { editor }
                     } else {
-                        if sidebar { explorer(project).frame(width: 260); Divider() }
+                        if sidebar {
+                            explorer(project).frame(width: min(380, max(180, explorerWidth + resizing)))
+                            Divider().frame(width: 10).contentShape(Rectangle())
+                                .gesture(DragGesture(coordinateSpace: .global)
+                                    .updating($resizing) { value, state, _ in state = value.translation.width }
+                                    .onEnded { explorerWidth = min(380, max(180, explorerWidth + $0.translation.width)) })
+                                .accessibilityLabel("Explorer width")
+                                .accessibilityAdjustableAction { direction in
+                                    explorerWidth = min(380, max(180, explorerWidth + (direction == .increment ? 20 : -20)))
+                                }
+                        }
                         editor
                     }
                 }
@@ -235,8 +247,10 @@ struct WorkbenchView: View {
     private var searchPanel: some View {
         NavigationStack {
             VStack {
-                if searchMode != "Local History" { TextField(searchMode == "Go to Line" ? "Line number" : "Search", text: $query).textFieldStyle(.roundedBorder).padding(.horizontal)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                if searchMode != "Local History" {
+                    TextField(searchMode == "Go to Line" ? "Line number" : "Search", text: $query)
+                        .textFieldStyle(.roundedBorder).padding(.horizontal)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
                 }
                 if searchMode == "Local History", let file = model.file {
                     if versions.isEmpty { Text("No earlier saved versions") }
@@ -372,7 +386,7 @@ struct WorkbenchView: View {
                          revision: buffer?.revision ?? 0,
                          onEdit: { model.nativeEdit(path, text: $0, range: $1, length: $2) },
                          onSelect: { model.select(path, range: $0, native: true) },
-                         size: size, filename: path.last ?? "", theme: theme, primary: primary).id(path)
+                         size: size, filename: path.last ?? "", theme: theme, primary: primary, notify: { model.error = $0 }).id(path)
             if !completion.1.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
@@ -423,6 +437,9 @@ struct WorkbenchView: View {
                         Button("Go to Line") { beginSearch("Go to Line") }.keyboardShortcut("l")
                         Button("Add Cursor") { editorCommand("Add Cursor") }.disabled(model.buffers[file]?.large == true)
                         Button("Clear Extra Cursors") { editorCommand("Clear Extra Cursors") }
+                        if file.last?.lowercased().hasSuffix(".json") == true {
+                            Button("Format JSON") { editorCommand("Format JSON") }
+                        }
                         Button("Matching Delimiter") { editorCommand("Matching Delimiter") }
                         Button("Toggle Comment") { editorCommand("Toggle Comment") }.keyboardShortcut("/")
                         Button("Fold / Unfold") { editorCommand("Fold / Unfold") }.disabled(model.buffers[file]?.large == true)
