@@ -18,6 +18,7 @@ final class PersistenceTests: XCTestCase {
         continueAfterFailure = false
         func enter(_ name: String) {
             let field = app.alerts.textFields.firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 10), app.debugDescription)
             field.tap()
             field.typeText(name)
             app.alerts.buttons["Apply"].tap()
@@ -26,8 +27,8 @@ final class PersistenceTests: XCTestCase {
         enter(project)
         button("New Folder")
         enter("Sources")
-        button("Actions for Sources")
-        button("New file in Sources")
+        button("Sources")
+        button("explorer.newFile")
         enter("main.swift")
         let source = app.textViews["source"]
         XCTAssertTrue(source.waitForExistence(timeout: 8))

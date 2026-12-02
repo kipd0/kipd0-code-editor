@@ -30,9 +30,13 @@ xcodebuild archive -project Workbench.xcodeproj -scheme Workbench -destination g
 
 CI runs these checks for app or workflow changes. The UI test covers launch, project and nested file creation, typing, save, close, reopen and restoration. The storage checks exercise Unicode/CRLF persistence, duplicate creation, rename, deletion, stale writes, invalid paths, symlinks and binary input. Successful CI publishes an unsigned device IPA and simulator test results keyed by commit. See [signing and sideloading](docs/Signing.md).
 
+## Verification record
+
+The initial simulator runs compiled and launched the app. XCTest found that a nested accessibility element on the explorer's ellipsis menu could not be activated. The explorer now exposes plain buttons for creating children of the selected folder and managing the selected entry. The file storage suite passed on the macOS runner. Physical device and iPhone simulator testing remain outstanding.
+
 ## Manual acceptance
 
-1. In airplane mode, create a project. Use the explorer folder-plus button to create a folder. Use its ellipsis menu to create a source file inside it.
+1. In airplane mode, create a project. Use the explorer folder-plus button to create a folder. Select the folder, then tap file-plus to create a source file inside it. The house button selects the project root.
 2. Enter a few lines including Unicode. Tap Save or press Command-S. Close via Projects, reopen via Recent projects and confirm the exact text. Quit and relaunch with the saved file open.
 3. On iPad collapse the sidebar. On iPhone switch between editor and explorer. Change the appearance and font size in Settings, then relaunch.
 4. Inspect the saved file in Files → On My iPad/iPhone → kipd0 → Projects. Modify it externally while the app has dirty edits. Saving should report a conflict and retain the buffer. Copy wanted edits before reloading.

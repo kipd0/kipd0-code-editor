@@ -19,7 +19,7 @@ struct WorkbenchView: View {
     @State private var compactExplorer = true
     @State private var naming: Naming?
     @State private var name = ""
-    @State private var actionsPath: [String]?
+    @State private var selection: Entry?
     @State private var deletion: Entry?
     @State private var discarding = false
     @State private var closing = false
@@ -37,7 +37,7 @@ struct WorkbenchView: View {
                 Spacer()
                 if model.busy { ProgressView() }
                 if model.project != nil {
-                    Button("Projects") { model.run { try await model.save(); try await model.close() } }
+                    Button("Projects") { model.run { try await model.save(); try await model.close(); selection = nil } }
                 }
                 Button { settings = true } label: { Image(systemName: "gearshape") }.accessibilityLabel("Settings")
             }.padding().background(.bar)
@@ -67,13 +67,13 @@ struct WorkbenchView: View {
                     case let .create(parent, folder):
                         try await model.create(parent: parent, name: value, folder: folder)
                         compactExplorer = folder
-                    case let .rename(path): try await model.change(path, newName: value)
+                    case let .rename(path): try await model.change(path, newName: value); selection = nil
                     }
                 }
             }
         }
         .alert("Delete permanently?", isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }), presenting: deletion) { entry in
-            Button("Delete", role: .destructive) { model.run { try await model.save(); try await model.change(entry.path, newName: nil) } }
+            Button("Delete", role: .destructive) { model.run { try await model.save(); try await model.change(entry.path, newName: nil); selection = nil } }
             Button("Cancel", role: .cancel) {}
         } message: { Text($0.folder ? "Delete \($0.name) and all its contents?" : "Delete \($0.name)?") }
         .alert("Reload from disk?", isPresented: $discarding) {
@@ -81,7 +81,7 @@ struct WorkbenchView: View {
             Button("Cancel", role: .cancel) {}
         } message: { Text("Unsaved edits to this file will be discarded.") }
         .alert("Close without saving?", isPresented: $closing) {
-            Button("Discard Edits", role: .destructive) { model.run { try await model.close() } }
+            Button("Discard Edits", role: .destructive) { model.run { try await model.close(); selection = nil } }
             Button("Cancel", role: .cancel) {}
         } message: { Text("Unsaved text in this file will be lost. Copy any edits you want to keep first.") }
         .alert("Workspace error", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
@@ -134,54 +134,54 @@ struct WorkbenchView: View {
     }
 
     private func explorer(_ project: String) -> some View {
-        VStack(spacing: 0) {
+        let selected = selection.flatMap { $0.path.first == project ? $0 : nil }
+        let parent = selected.map { $0.folder ? $0.path : Array($0.path.dropLast()) } ?? [project]
+        return VStack(spacing: 0) {
             HStack {
                 Text("EXPLORER").font(.caption.weight(.semibold)).tracking(1)
                 Spacer()
-                Button { prompt(.create([project], false)) } label: {
+                Button { prompt(.create(parent, false)) } label: {
                     Image(systemName: "doc.badge.plus").frame(width: 44, height: 44)
-                }.accessibilityLabel("New File")
-                Button { prompt(.create([project], true)) } label: {
+                }.accessibilityLabel("New File").accessibilityIdentifier("explorer.newFile")
+                Button { prompt(.create(parent, true)) } label: {
                     Image(systemName: "folder.badge.plus").frame(width: 44, height: 44)
                 }.accessibilityLabel("New Folder")
-            }.padding()
-            List(visible([project])) { entry in
-                HStack {
-                    Button {
-                        model.run {
-                            if entry.folder { try await model.expand(entry.path) }
-                            else { try await model.save(); try await model.load(entry.path); compactExplorer = false }
-                        }
-                    } label: {
-                        HStack {
-                            Image(systemName: entry.folder ? (model.tree[entry.path] == nil ? "folder" : "folder.fill") : "doc.text")
-                                .foregroundStyle(.tint)
-                            Text(entry.name).lineLimit(1)
-                            Spacer()
-                        }.contentShape(Rectangle())
-                    }.buttonStyle(.plain)
-                    Button {
-                        actionsPath = actionsPath == entry.path ? nil : entry.path
-                    } label: {
-                        Image(systemName: "ellipsis").frame(width: 44, height: 44)
-                    }.buttonStyle(.borderless).accessibilityLabel("Actions for \(entry.name)")
-                }.padding(.leading, CGFloat(min(6, entry.path.count - 2)) * 10)
-                if actionsPath == entry.path {
-                    HStack {
-                        if entry.folder {
-                            Button { prompt(.create(entry.path, false)) } label: { Image(systemName: "doc.badge.plus") }
-                                .accessibilityLabel("New file in \(entry.name)")
-                            Button { prompt(.create(entry.path, true)) } label: { Image(systemName: "folder.badge.plus") }
-                                .accessibilityLabel("New folder in \(entry.name)")
-                        }
-                        Spacer()
-                        Button { prompt(.rename(entry.path)) } label: { Image(systemName: "pencil") }
-                            .accessibilityLabel("Rename \(entry.name)")
-                        Button(role: .destructive) { deletion = entry } label: { Image(systemName: "trash") }
-                            .accessibilityLabel("Delete \(entry.name)")
-                    }.buttonStyle(.bordered)
+            }.padding(.horizontal)
+            HStack {
+                Button { selection = nil } label: { Image(systemName: "house") }
+                    .accessibilityLabel("Select project root")
+                Text(selected?.name ?? project).font(.caption).lineLimit(1)
+                Spacer()
+                if let selected {
+                    Button { prompt(.rename(selected.path)) } label: { Image(systemName: "pencil") }
+                        .accessibilityLabel("Rename selected item")
+                    Button(role: .destructive) { deletion = selected } label: { Image(systemName: "trash") }
+                        .accessibilityLabel("Delete selected item")
                 }
-            }.listStyle(.plain)
+            }.padding(.horizontal).frame(minHeight: 40)
+            Divider()
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(visible([project])) { entry in
+                        Button {
+                            model.run {
+                                if entry.folder { try await model.expand(entry.path) }
+                                else { try await model.save(); try await model.load(entry.path); compactExplorer = false }
+                                selection = entry
+                            }
+                        } label: {
+                            HStack {
+                                Image(systemName: entry.folder ? (model.tree[entry.path] == nil ? "folder" : "folder.fill") : "doc.text")
+                                    .foregroundStyle(.tint)
+                                Text(entry.name).lineLimit(1)
+                                Spacer()
+                            }.padding(.leading, CGFloat(min(6, entry.path.count - 2)) * 10)
+                                .padding(.horizontal).frame(minHeight: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityLabel(entry.name)
+                            .background(selected?.path == entry.path ? Color.accentColor.opacity(0.14) : Color.clear)
+                    }
+                }
+            }
         }.background(Color(uiColor: .secondarySystemBackground))
     }
 
