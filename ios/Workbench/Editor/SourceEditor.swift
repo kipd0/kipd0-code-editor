@@ -20,6 +20,20 @@ private final class NumberedEditor: UITextView, NSLayoutManagerDelegate, NSTextS
         setNeedsLayout()
     }
 
+    private var backingStore: NSTextStorage?
+
+    static func make() -> NumberedEditor {
+        let storage = NSTextStorage()
+        let manager = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        container.widthTracksTextView = true
+        storage.addLayoutManager(manager)
+        manager.addTextContainer(container)
+        let view = NumberedEditor(frame: .zero, textContainer: container)
+        view.backingStore = storage
+        return view
+    }
+
     func configure() {
         gutter.editor = self
         gutter.backgroundColor = .clear
@@ -95,7 +109,7 @@ private final class NumberedEditor: UITextView, NSLayoutManagerDelegate, NSTextS
         let origin = textContainerInset
         let visible = CGRect(x: 0, y: bounds.minY - origin.top, width: bounds.width, height: bounds.height)
         let manager = layoutManager
-        let glyphs = manager.glyphRange(forBoundingRect: visible, in: textContainer)
+        let glyphs = textStorage.length == 0 ? NSRange(location: 0, length: 0) : manager.glyphRange(forBoundingRect: visible, in: textContainer)
         let attributes: [NSAttributedString.Key: Any] = [
             .font: UIFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular),
             .foregroundColor: UIColor.secondaryLabel
@@ -106,14 +120,17 @@ private final class NumberedEditor: UITextView, NSLayoutManagerDelegate, NSTextS
             value.draw(at: CGPoint(x: origin.left - value.size(withAttributes: attributes).width - 4,
                                    y: y + origin.top - bounds.minY), withAttributes: attributes)
         }
-        manager.enumerateLineFragments(forGlyphRange: glyphs) { _, used, _, range, _ in
-            let index = manager.characterIndexForGlyph(at: range.location)
-            var lo = 0, hi = self.starts.count
-            while lo < hi {
-                let mid = (lo + hi) / 2
-                if self.starts[mid] < index { lo = mid + 1 } else { hi = mid }
+        if glyphs.length > 0 {
+            manager.enumerateLineFragments(forGlyphRange: glyphs) { _, used, _, range, _ in
+                guard range.length > 0 else { return }
+                let index = manager.characterIndexForGlyph(at: range.location)
+                var lo = 0, hi = self.starts.count
+                while lo < hi {
+                    let mid = (lo + hi) / 2
+                    if self.starts[mid] < index { lo = mid + 1 } else { hi = mid }
+                }
+                if lo < self.starts.count, self.starts[lo] == index { label(lo + 1, used.minY) }
             }
-            if lo < self.starts.count, self.starts[lo] == index { label(lo + 1, used.minY) }
         }
         if starts.last == textStorage.length { label(starts.count, manager.extraLineFragmentRect.minY) }
     }
@@ -506,7 +523,7 @@ struct SourceEditor: UIViewRepresentable {
     }
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> UITextView {
-        let view: UITextView = text.utf16.count > Self.highlightLimit ? UITextView() : NumberedEditor(usingTextLayoutManager: false)
+        let view: UITextView = text.utf16.count > Self.highlightLimit ? UITextView() : NumberedEditor.make()
         context.coordinator.attach(view)
         context.coordinator.accessory(view, symbols: symbols)
         view.delegate = context.coordinator

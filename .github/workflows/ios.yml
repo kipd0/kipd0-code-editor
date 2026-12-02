@@ -28,6 +28,18 @@ jobs:
           xcrun simctl bootstatus "$device" -b
           xcodebuild test -project Workbench.xcodeproj -scheme Workbench -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO -resultBundlePath TestResults.xcresult 2>&1 | tee "$RUNNER_TEMP/xcode.log" || {
             awk '/error:|failed -|Failed to|Testing failed/ { print "::error::" $0 }' "$RUNNER_TEMP/xcode.log"
+            python3 - <<'PYTHON'
+          import glob, json, os
+          reports = glob.glob(os.path.expanduser("~/Library/Logs/DiagnosticReports/Workbench*.ips"))
+          for report in sorted(reports, key=os.path.getmtime, reverse=True)[:2]:
+              with open(report) as stream:
+                  stream.readline()
+                  crash = json.load(stream)
+              thread = next((t for t in crash.get("threads", []) if t.get("triggered")), {})
+              frames = crash.get("lastExceptionBacktrace") or thread.get("frames", [])
+              symbols = [frame.get("symbol", str(frame.get("imageOffset"))) for frame in frames[:24]]
+              print("::error::Simulator crash", crash.get("exception"), " → ".join(symbols))
+          PYTHON
             exit 1
           }
       - uses: actions/upload-artifact@v4
