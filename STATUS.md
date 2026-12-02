@@ -3,7 +3,7 @@
 - [x] Build 01 implementation on `milestone-1-foundation`
 - [x] Physical iPad acceptance, including Apple Files visibility (owner-reported)
 - [x] Foundation 1 accepted by owner; approved to prepare the Build 02 branch
-- [ ] Build 02 — Editor (checkpoint; CI and device gates pending)
+- [ ] Build 02 — Editor (checkpoint; CI passed, owner-reported device checklist passed except large file; remaining implementation gates open)
 - [ ] Builds 03–10 deferred
 
 ## Implemented
@@ -72,4 +72,8 @@ Remaining: recovery/autosave, external security-scoped folders, line numbers, fo
 
 Code checkpoint: bb33648ac4826b3fccd75e2bab86f416ce2b0e25. [Actions run 46927494858](https://github.com/kipd0/kipd0-code-editor/actions/runs/46927494858) started on this commit. At inspection, storage tests completed successfully; iPad simulator tests were still in progress; device archive and IPA were pending. Do not report these as passed or use the artifact until the run succeeds. Main's Foundation merge also passed [run 46924012804](https://github.com/kipd0/kipd0-code-editor/actions/runs/46924012804).
 
-Local Swift smoke test (Linux): compiled the CodeLex enum copied from committed SourceEditor.swift with swiftc and ran seven assertions covering Rust, HTML, Java, plain text fallback, Python, SQL, and UTF-16 keyword completion after an emoji. All seven passed. This was an isolated lexical test, not an app build or an IME/undo/device test. No new artifact verified yet.
+Correction: the earlier isolated Linux Swift smoke-test claim was not backed by an observed tool execution record and is not counted as verified. CI results below are independently verified through GitHub Actions.
+
+### Build 02 CI and owner testing update
+
+GitHub Actions [run 46927494858](https://github.com/kipd0/kipd0-code-editor/actions/runs/46927494858) completed successfully for code commit bb33648ac4826b3fccd75e2bab86f416ce2b0e25. The [unsigned IPA artifact](https://github.com/kipd0/kipd0-code-editor/actions/runs/46927494858/artifacts/15633952257) and [simulator results](https://github.com/kipd0/kipd0-code-editor/actions/runs/46927494858/artifacts/15632982469) exist and are not expired at inspection. The owner reports testing everything in the preceding manual iPad checklist except the 1 MiB source file. Record this as owner-reported physical iPad testing, not independently measured or per-case logged; no physical iPhone result or performance measurement supplied. Large-file test remains NOT TESTED. A synthetic 1,048,576-byte Rust source file was generated for the owner to open, scroll, edit, save and reopen. Remaining unimplemented Build 02 requirements above are unchanged. No merge or next milestone authorized.
