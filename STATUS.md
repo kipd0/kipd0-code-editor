@@ -3,7 +3,7 @@
 - [x] Build 01 implementation on `milestone-1-foundation`
 - [x] Physical iPad acceptance, including Apple Files visibility (owner-reported)
 - [x] Foundation 1 accepted by owner; approved to prepare the Build 02 branch
-- [ ] Build 02 — Editor (checkpoint; CI passed, owner-reported device checklist passed except large file; remaining implementation gates open)
+- [ ] Build 02 — Editor (checkpoint; optimized CI passed and owner reports large-file typing works; remaining implementation gates open)
 - [ ] Builds 03–10 deferred
 
 ## Implemented
@@ -85,3 +85,7 @@ Owner physical iPad report for the 1 MiB synthetic Rust source on Build 02: scro
 Mitigation: SourceEditor uses explicit programmatic text revisions instead of comparing whole document bytes on every SwiftUI update; large plain-text editing no longer schedules repeated full-document attribute resets; Workspace keeps a conservative cached dirty flag and updates the latest native snapshot synchronously without publishing every large-buffer keystroke or cursor move. Large-file keyword suggestions are disabled in this fallback. Save still uses the original coordinated baseline conflict protection and exact UTF-8 comparison after save. Small-file autocomplete and syntax remain enabled. Full text snapshot bridging still occurs on native edits; this is not a fully incremental engine and performance must be measured again on iPad.
 
 Changed SourceEditor.swift, Workspace.swift, WorkbenchView.swift and STATUS.md only. Existing CI will run on push; no new Xcode or device result claimed before verification. Retest the same 1 MiB file: type at start/middle/end, backspace, undo/redo, find/select text, save immediately after typing, reopen and verify exact edits; check smooth scrolling, small-file highlighting/autocomplete, tabs/split, dirty flag and stale external save protection. Do not close Milestone 02 or merge until the remaining gates are addressed.
+
+### Optimized Build 02 retest — 2026-12-02
+
+[Commit 30a63c2](https://github.com/kipd0/kipd0-code-editor/commit/30a63c2caadd1d28375658be20f39043b08ec48c) passed [CI run 46933112954](https://github.com/kipd0/kipd0-code-editor/actions/runs/46933112954), including storage checks, iPad simulator workflow and unsigned device archive. [Unsigned IPA](https://github.com/kipd0/kipd0-code-editor/actions/runs/46933112954/artifacts/15636772819) and [simulator results](https://github.com/kipd0/kipd0-code-editor/actions/runs/46933112954/artifacts/15637116996) are present and not expired at inspection. Following the prior 1 MiB typing lag report and mitigation, the owner reports that it works now. Record qualitative owner-reported resolution of the typing regression; no quantified latency or independently observed hardware result, and no explicit per-case confirmation of large-file save/reopen, IME, undo or other regressions on this build. Required recovery, external folder access and editing essentials remain open. Keep this working checkpoint and finish Milestone 02 before advancing; no scope deferral or merge authorized.
