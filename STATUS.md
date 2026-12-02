@@ -1,0 +1,45 @@
+# Milestone 1 · Foundation / Build 01
+
+- [x] Build 01 implementation on `milestone-1-foundation`
+- [ ] Physical device acceptance, including Apple Files visibility
+- [ ] Builds 02–10 deferred pending owner approval
+
+## Implemented
+
+The workspace library lists real projects from Documents/Projects and keeps a short recent list. Create, rename and delete projects, expand or collapse individual folders, and create, rename or delete files and folders. The Files sharing and opening-in-place keys expose local documents. Metadata stays in UserDefaults.
+
+Regular width shows the explorer beside the editor. Compact width toggles between them. A path header, dirty indicator, Save button and Command-S support explicit editing. Navigation that replaces an open buffer saves changes first. Relaunch restores the last open project and saved file. Settings persist system/light/dark appearance and editor font size. Local work uses no network or account.
+
+## Architecture and dependencies
+
+SwiftUI renders the workbench and settings. The main-actor Workspace owns selection, document state and serialized UI operations. The ProjectDisk actor enumerates expanded directories on demand, validates path components, rejects symlink traversal and compares on-disk bytes with the original content inside a coordinated atomic save. SourceEditor bridges UITextView for plain-text editing. Future services can consume project paths independently of this view. No third-party runtime packages, embedded tools or remote credentials.
+
+The provisional engine and alternatives are described in [the editor evaluation](docs/Editor.md). Hardware comparison is outstanding. CI uses GitHub-hosted macOS, Xcode, checkout v4 and upload-artifact v4. The app targets iOS/iPadOS 16 or newer. No runtime dependency resolution is required.
+
+## Build and test
+
+Open `ios/Workbench.xcodeproj` in Xcode 16 or later, select the shared Workbench scheme and an iPad simulator, then Run. Use Product → Test for the acceptance test. From the repository root, substitute an installed simulator UUID from `xcrun simctl list devices available`:
+
+```sh
+cd ios
+xcrun swiftc Workbench/FileSystem/ProjectDisk.swift StorageTests.swift -o /tmp/kipd0-storage-tests
+/tmp/kipd0-storage-tests
+xcodebuild test -project Workbench.xcodeproj -scheme Workbench -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -parallel-testing-enabled NO
+xcodebuild archive -project Workbench.xcodeproj -scheme Workbench -destination generic/platform=iOS -archivePath Build01 CODE_SIGNING_ALLOWED=NO
+```
+
+CI runs these checks for app or workflow changes. The UI test covers launch, project and nested file creation, typing, save, close, reopen and restoration. The storage checks exercise Unicode/CRLF persistence, duplicate creation, rename, deletion, stale writes, invalid paths, symlinks and binary input. Successful CI publishes an unsigned device IPA and simulator test results keyed by commit. See [signing and sideloading](docs/Signing.md).
+
+## Manual acceptance
+
+1. In airplane mode, create a project. Use the explorer plus menu to create a folder. Use its ellipsis menu to create a source file inside it.
+2. Enter a few lines including Unicode. Tap Save or press Command-S. Close via Projects, reopen via Recent projects and confirm the exact text. Quit and relaunch with the saved file open.
+3. On iPad collapse the sidebar. On iPhone switch between editor and explorer. Change the appearance and font size in Settings, then relaunch.
+4. Inspect the saved file in Files → On My iPad/iPhone → kipd0 → Projects. Modify it externally while the app has dirty edits. Saving should report a conflict and retain the buffer. Copy wanted edits before reloading.
+5. Rename a folder and verify its children, cancel a deletion, then confirm deletion of a disposable item. In All projects, use the project menu to rename or delete a disposable project.
+
+## Limitations and next handoff
+
+The editor supports one UTF-8 text buffer up to 2 MiB. Hidden items and symlinks are excluded. Directory listings refresh on reopen or collapse/expand. A force quit loses unsaved edits. There is no background recovery, file history or live external-change notification. The sidebar has fixed width. External folder bookmarks, tabs, syntax and search belong to Build 02. Physical iPad/iPhone behavior, VoiceOver, IME, keyboard accessories and sustained typing latency need hardware testing.
+
+Read AGENTS.md and this file first. Recheck the workflow and reproduce the manual gate on the owner's iPad before choosing a permanent editor engine. Proceed to Build 02 only on request.

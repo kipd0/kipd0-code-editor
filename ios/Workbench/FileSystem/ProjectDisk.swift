@@ -26,17 +26,19 @@ actor ProjectDisk {
 
     private func checked(_ path: [String]) throws -> URL {
         var url = root
-        for part in [""] + path {
-            if !part.isEmpty {
-                guard !part.hasPrefix("."), !part.contains("/"), !part.contains("\0"),
-                      part == part.trimmingCharacters(in: .whitespacesAndNewlines)
-                else { throw DiskError.name }
-                url.appendPathComponent(part)
-            }
-            if (try? fm.destinationOfSymbolicLink(atPath: url.path)) != nil { throw DiskError.link }
+        try rejectLink(url)
+        for part in path {
+            guard !part.isEmpty, !part.hasPrefix("."), !part.contains("/"), !part.contains("\0"),
+                  part == part.trimmingCharacters(in: .whitespacesAndNewlines)
+            else { throw DiskError.name }
+            url.appendPathComponent(part)
+            try rejectLink(url)
         }
-        guard !path.contains("") else { throw DiskError.name }
         return url
+    }
+
+    private func rejectLink(_ url: URL) throws {
+        if (try? fm.destinationOfSymbolicLink(atPath: url.path)) != nil { throw DiskError.link }
     }
 
     func entries(_ path: [String]) throws -> [Entry] {
@@ -51,14 +53,16 @@ actor ProjectDisk {
     }
 
     func create(_ path: [String], folder: Bool) throws {
+        guard !path.isEmpty else { throw DiskError.name }
         let url = try checked(path)
-        if folder { 
+        if folder {
             guard !fm.fileExists(atPath: url.path) else { throw CocoaError(.fileWriteFileExists) }
             try fm.createDirectory(at: url, withIntermediateDirectories: false)
         } else { try Data().write(to: url, options: .withoutOverwriting) }
     }
 
     func rename(_ path: [String], to name: String) throws {
+        guard !path.isEmpty else { throw DiskError.name }
         let target = try checked(Array(path.dropLast()) + [name])
         try fm.moveItem(at: checked(path), to: target)
     }

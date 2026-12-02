@@ -21,6 +21,7 @@ struct WorkbenchView: View {
     @State private var name = ""
     @State private var deletion: Entry?
     @State private var discarding = false
+    @State private var closing = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -78,6 +79,10 @@ struct WorkbenchView: View {
             Button("Reload", role: .destructive) { if let file = model.file { model.run { try await model.load(file) } } }
             Button("Cancel", role: .cancel) {}
         } message: { Text("Unsaved edits to this file will be discarded.") }
+        .alert("Close without saving?", isPresented: $closing) {
+            Button("Discard Edits", role: .destructive) { model.run { try await model.close() } }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Unsaved text in this file will be lost. Copy any edits you want to keep first.") }
         .alert("Workspace error", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button("OK") {}
         } message: { Text(model.error ?? "") }
@@ -100,7 +105,14 @@ struct WorkbenchView: View {
             }
             Section("All projects") {
                 if model.projects.isEmpty { Text("Create a project to start editing.").foregroundStyle(.secondary) }
-                ForEach(model.projects) { entry in projectButton(entry.name).contextMenu { management(entry) } }
+                ForEach(model.projects) { entry in
+                    HStack {
+                        projectButton(entry.name)
+                        Spacer()
+                        Menu { management(entry) } label: { Image(systemName: "ellipsis") }
+                            .accessibilityLabel("Manage \(entry.name)")
+                    }.buttonStyle(.borderless)
+                }
             }
         }.refreshable { model.run { try await model.refreshProjects() } }
     }
@@ -166,7 +178,10 @@ struct WorkbenchView: View {
                     Text(file.dropFirst().joined(separator: " / ")).font(.subheadline.monospaced()).lineLimit(1).truncationMode(.middle)
                     Spacer()
                     Button("Save") { model.run { try await model.save() } }.keyboardShortcut("s").disabled(!model.dirty)
-                    Menu { Button("Reload from Disk") { discarding = true } } label: { Image(systemName: "ellipsis.circle") }.accessibilityLabel("File options")
+                    Menu {
+                        Button("Reload from Disk") { discarding = true }
+                        if model.dirty { Button("Close Without Saving", role: .destructive) { closing = true } }
+                    } label: { Image(systemName: "ellipsis.circle") }.accessibilityLabel("File options")
                 }.padding()
                 Divider()
                 SourceEditor(text: $model.text, size: size).id(file)
