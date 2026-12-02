@@ -12,21 +12,49 @@ final class Workspace: ObservableObject {
         var text: String
         var baseline: String
         var selection = NSRange(location: 0, length: 0)
-        var dirty: Bool { !text.utf8.elementsEqual(baseline.utf8) }
+        // Conservative dirty flag: undoing to the original content is checked on save.
+        var dirty = false
+        var revision = 0
+        var large: Bool
+        init(text: String, baseline: String, revision: Int = 0) {
+            self.text = text
+            self.baseline = baseline
+            self.revision = revision
+            self.large = text.utf16.count > SourceEditor.highlightLimit
+        }
     }
-    @Published private(set) var buffers: [[String]: Buffer] = [:]
+    // Large native edits update the snapshot immediately without invalidating the
+    // entire SwiftUI workbench for every character. Publish on visible changes.
+    private(set) var buffers: [[String]: Buffer] = [:]
     @Published private(set) var tabs: [[String]] = []
     @Published var secondary: [String]?
     var text: String { file.flatMap { buffers[$0]?.text } ?? "" }
     var baseline: String { file.flatMap { buffers[$0]?.baseline } ?? "" }
     var anyDirty: Bool { buffers.values.contains { $0.dirty } }
+    // Programmatic edits (find/replace and completion) advance the revision so
+    // the native editor can distinguish them from its own delegate callbacks.
     func edit(_ path: [String], text: String) {
         guard var buffer = buffers[path], !buffer.text.utf8.elementsEqual(text.utf8) else { return }
+        objectWillChange.send()
         buffer.text = text
+        buffer.dirty = true
+        buffer.large = text.utf16.count > SourceEditor.highlightLimit
+        buffer.revision += 1
         buffers[path] = buffer
     }
-    func select(_ path: [String], range: NSRange) {
+    func nativeEdit(_ path: [String], text: String, range: NSRange?, length: Int) {
+        guard var buffer = buffers[path] else { return }
+        let large = length > SourceEditor.highlightLimit
+        if !large || !buffer.dirty || buffer.large != large { objectWillChange.send() }
+        buffer.text = text
+        buffer.dirty = true
+        buffer.large = large
+        if let range { buffer.selection = range }
+        buffers[path] = buffer
+    }
+    func select(_ path: [String], range: NSRange, native: Bool = false) {
         guard var buffer = buffers[path], buffer.selection != range else { return }
+        if !native || !buffer.large { objectWillChange.send() }
         buffer.selection = range
         buffers[path] = buffer
     }
@@ -52,7 +80,8 @@ final class Workspace: ObservableObject {
     }
     func reload(_ path: [String]) async throws {
         let value = try await disk.read(path)
-        buffers[path] = Buffer(text: value, baseline: value)
+        objectWillChange.send()
+        buffers[path] = Buffer(text: value, baseline: value, revision: (buffers[path]?.revision ?? 0) + 1)
     }
     func search(_ query: String, content: Bool) async throws -> [SearchHit] {
         guard let project else { return [] }
@@ -60,7 +89,7 @@ final class Workspace: ObservableObject {
     }
     @Published var busy = false
     @Published var error: String?
-    var dirty: Bool { !text.utf8.elementsEqual(baseline.utf8) }
+    var dirty: Bool { file.flatMap { buffers[$0]?.dirty } ?? false }
 
     func run(_ operation: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
@@ -136,8 +165,13 @@ final class Workspace: ObservableObject {
     func save() async throws {
         for path in tabs {
             guard let buffer = buffers[path], buffer.dirty else { continue }
+            // Always retain the disk conflict check, even if undo returned to baseline.
             try await disk.save(buffer.text, path: path, baseline: buffer.baseline)
-            buffers[path]?.baseline = buffer.text
+            guard var current = buffers[path] else { continue }
+            objectWillChange.send()
+            current.baseline = buffer.text
+            current.dirty = !current.text.utf8.elementsEqual(buffer.text.utf8)
+            buffers[path] = current
         }
     }
 

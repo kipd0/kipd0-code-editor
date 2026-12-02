@@ -286,7 +286,9 @@ struct WorkbenchView: View {
     }
     private func pane(_ path: [String], primary: Bool) -> some View {
         let buffer = model.buffers[path]
-        let completion = CodeLex.completions(buffer?.text ?? "", filename: path.last ?? "", selection: buffer?.selection ?? NSRange(location: 0, length: 0))
+        let completion = buffer?.large == true
+            ? (NSRange(location: 0, length: 0), [String]())
+            : CodeLex.completions(buffer?.text ?? "", filename: path.last ?? "", selection: buffer?.selection ?? NSRange(location: 0, length: 0))
         return VStack(alignment: .leading, spacing: 0) {
             if !primary {
                 HStack {
@@ -295,8 +297,11 @@ struct WorkbenchView: View {
                     Button { model.secondary = nil } label: { Image(systemName: "xmark") }.accessibilityLabel("Close split")
                 }.padding(8)
             }
-            SourceEditor(text: Binding(get: { model.buffers[path]?.text ?? "" }, set: { model.edit(path, text: $0) }),
-                         selection: Binding(get: { model.buffers[path]?.selection ?? NSRange(location: 0, length: 0) }, set: { model.select(path, range: $0) }),
+            SourceEditor(text: buffer?.text ?? "",
+                         selection: buffer?.selection ?? NSRange(location: 0, length: 0),
+                         revision: buffer?.revision ?? 0,
+                         onEdit: { model.nativeEdit(path, text: $0, range: $1, length: $2) },
+                         onSelect: { model.select(path, range: $0, native: true) },
                          size: size, filename: path.last ?? "", theme: theme, primary: primary).id(path)
             if !completion.1.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {

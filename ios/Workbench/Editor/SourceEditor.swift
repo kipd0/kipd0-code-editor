@@ -2,8 +2,12 @@ import SwiftUI
 import UIKit
 
 struct SourceEditor: UIViewRepresentable {
-    @Binding var text: String
-    @Binding var selection: NSRange
+    static let highlightLimit = 150_000
+    let text: String
+    let selection: NSRange
+    let revision: Int
+    let onEdit: (String, NSRange?, Int) -> Void
+    let onSelect: (NSRange) -> Void
     let size: Double
     let filename: String
     let theme: String
@@ -14,37 +18,53 @@ struct SourceEditor: UIViewRepresentable {
         private var work: DispatchWorkItem?
         private var rendering = false
         private var style = ""
+        private var appliedRevision: Int?
+        private var renderedLarge: Bool?
+        private var lastNativeSelection: NSRange?
         init(_ parent: SourceEditor) { self.parent = parent }
         func textViewDidChange(_ view: UITextView) {
             guard !rendering else { return }
-            parent.text = view.text
-            if view.markedTextRange == nil { parent.selection = view.selectedRange }
-            schedule(view)
+            let range = view.markedTextRange == nil ? view.selectedRange : nil
+            lastNativeSelection = range
+            parent.onEdit(view.text, range, view.textStorage.length)
+            let large = view.textStorage.length > SourceEditor.highlightLimit
+            if !large || renderedLarge != large { schedule(view) }
         }
         func textViewDidChangeSelection(_ view: UITextView) {
             guard !rendering, view.markedTextRange == nil else { return }
             let range = view.selectedRange
+            lastNativeSelection = range
+            let revision = parent.revision
             DispatchQueue.main.async { [weak self, weak view] in
-                guard let self, let view, view.selectedRange == range else { return }
-                self.parent.selection = range
+                guard let self, let view, view.selectedRange == range,
+                      self.parent.revision == revision, self.lastNativeSelection == range else { return }
+                self.parent.onSelect(range)
             }
         }
         func update(_ view: UITextView) {
-            if view.markedTextRange == nil, !view.text.utf8.elementsEqual(parent.text.utf8) {
-                rendering = true
-                view.text = parent.text
-                rendering = false
-                schedule(view)
-            }
             if view.markedTextRange == nil {
-                let length = (view.text as NSString).length
-                let start = min(max(0, parent.selection.location), length)
-                let range = NSRange(location: start, length: min(max(0, parent.selection.length), length - start))
-                if view.selectedRange != range {
+                let revisionChanged = appliedRevision != parent.revision
+                if appliedRevision != nil, revisionChanged {
                     rendering = true
-                    view.selectedRange = range
-                    view.scrollRangeToVisible(range)
+                    view.text = parent.text
                     rendering = false
+                    renderedLarge = nil
+                    schedule(view)
+                }
+                appliedRevision = parent.revision
+                // Native cursor movement has already been applied to UITextView.
+                // Only explicit external selection changes or first load need work.
+                if revisionChanged || lastNativeSelection != parent.selection {
+                    let length = view.textStorage.length
+                    let start = min(max(0, parent.selection.location), length)
+                    let range = NSRange(location: start, length: min(max(0, parent.selection.length), length - start))
+                    if view.selectedRange != range {
+                        rendering = true
+                        view.selectedRange = range
+                        view.scrollRangeToVisible(range)
+                        rendering = false
+                    }
+                    lastNativeSelection = range
                 }
             }
             let key = "\(parent.size):\(parent.theme):\(view.traitCollection.userInterfaceStyle.rawValue):\(parent.filename)"
@@ -67,10 +87,11 @@ struct SourceEditor: UIViewRepresentable {
             view.keyboardAppearance = dark ? .dark : .light
             let storage = view.textStorage
             let full = NSRange(location: 0, length: storage.length)
+            renderedLarge = full.length > SourceEditor.highlightLimit
             rendering = true
             storage.beginEditing()
             storage.setAttributes([.font: font, .foregroundColor: foreground], range: full)
-            if full.length <= 150_000 {
+            if full.length <= SourceEditor.highlightLimit {
                 for (range, kind) in CodeLex.tokens(view.text, filename: parent.filename) {
                     let color: UIColor
                     switch kind {
