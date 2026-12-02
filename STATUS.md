@@ -1,8 +1,10 @@
 # Milestone 1 · Foundation / Build 01
 
 - [x] Build 01 implementation on `milestone-1-foundation`
-- [ ] Physical device acceptance, including Apple Files visibility
-- [ ] Builds 02–10 deferred pending owner approval
+- [x] Physical iPad acceptance, including Apple Files visibility (owner-reported)
+- [x] Foundation 1 accepted by owner; approved to prepare the Build 02 branch
+- [ ] Build 02 — Editor (next milestone; implementation not started)
+- [ ] Builds 03–10 deferred
 
 ## Implemented
 
@@ -34,7 +36,9 @@ CI runs these checks for app or workflow changes. The UI test covers launch, pro
 
 Last working Build 01 is commit `4bf36dc19f9fb82cd2adc0e239865c4729941904`. GitHub Actions completed successfully with Xcode 16.4 on macos-15-intel. The iPad Pro 13-inch (M5) simulator ran the persistence test with zero failures. The standalone storage checks and unsigned device archive also passed. Inspection of the downloaded IPA confirmed a device executable, both device families, minimum OS 16.0 and both Files settings. [CI run](https://github.com/kipd0/kipd0-code-editor/actions/runs/46899354935) · [Unsigned IPA artifact](https://github.com/kipd0/kipd0-code-editor/actions/runs/46899354935/artifacts/15614929318) · [Simulator results](https://github.com/kipd0/kipd0-code-editor/actions/runs/46899354935/artifacts/15617265286)
 
-The initial simulator runs compiled and launched the app. XCTest found that a nested accessibility element on the explorer's ellipsis menu could not be activated. The explorer now exposes plain buttons for creating children of the selected folder and managing the selected entry. Physical device and iPhone simulator testing remain outstanding.
+The initial simulator runs compiled and launched the app. XCTest found that a nested accessibility element on the explorer's ellipsis menu could not be activated. The explorer now exposes plain buttons for creating children of the selected folder and managing the selected entry. Physical iPad acceptance was subsequently confirmed by the owner. iPhone simulator and physical iPhone testing remain outstanding.
+
+**2026-12-02 — Owner acceptance:** The owner downloaded and installed the Build 01 IPA, confirmed that it works on their iPad, and reported that everything works after reviewing the physical-device checklist (offline project/file creation, editing and saved-file persistence across relaunch, Apple Files visibility, rename/delete, and appearance/font-size settings). This is owner-reported acceptance, not an independently observed device test; no per-case logs or device benchmarks were supplied. The owner authorized closing Foundation 1, merging it into `main`, and creating `milestone-2-editor` from the merged branch.
 
 ## Manual acceptance
 
@@ -46,6 +50,6 @@ The initial simulator runs compiled and launched the app. XCTest found that a ne
 
 ## Limitations and next handoff
 
-The editor supports one UTF-8 text buffer up to 2 MiB. Hidden items and symlinks are excluded. Directory listings refresh on reopen or collapse/expand. A force quit loses unsaved edits. There is no background recovery, file history or live external-change notification. The sidebar has fixed width. External folder bookmarks, tabs, syntax and search belong to Build 02. Physical iPad/iPhone behavior, VoiceOver, IME, keyboard accessories and sustained typing latency need hardware testing.
+The editor supports one UTF-8 text buffer up to 2 MiB. Hidden items and symlinks are excluded. Directory listings refresh on reopen or collapse/expand. A force quit loses unsaved edits. There is no background recovery, file history or live external-change notification. The sidebar has fixed width. External folder bookmarks, tabs, syntax and search belong to Build 02. Detailed physical iPad/iPhone behavior beyond the accepted basic workflow, VoiceOver, IME, keyboard accessories and sustained typing latency still need hardware testing.
 
-Read AGENTS.md and this file first. Recheck the workflow and reproduce the manual gate on the owner's iPad before choosing a permanent editor engine. Proceed to Build 02 only on request.
+Read AGENTS.md and this file first. Foundation 1 is accepted. Start Build 02 from `milestone-2-editor` when tasked by the owner. Before choosing a permanent editor engine, complete the comparative hardware spike described in docs/Editor.md; preserve the working Foundation baseline and repeat its regression tests.
