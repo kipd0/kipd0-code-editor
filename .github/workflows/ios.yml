@@ -8,6 +8,26 @@ on:
 permissions:
   contents: read
 jobs:
+  openssh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test pinned transport against disposable OpenSSH
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y openssh-server libssl-dev
+          sudo mkdir -p /run/sshd
+          cd "$RUNNER_TEMP"
+          rev=a312b43325e3383c865a87bb1d26cb52e3292641
+          curl -fsSL --retry 3 "https://codeload.github.com/libssh2/libssh2/tar.gz/$rev" -o ssh.tgz
+          echo "2501e79b036b7fa50ac1f43d0151398049770fc5696d12bc8e4e293e082c545d  ssh.tgz" | sha256sum -c -
+          tar xzf ssh.tgz
+          cmake -S "libssh2-$rev" -B build -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/sdk" -DCRYPTO_BACKEND=OpenSSL -DBUILD_EXAMPLES=OFF -DBUILD_TESTING=OFF
+          cmake --build build --parallel 4 --target install
+          export C_INCLUDE_PATH="$RUNNER_TEMP/sdk/include" LIBRARY_PATH="$RUNNER_TEMP/sdk/lib" LD_LIBRARY_PATH="$RUNNER_TEMP/sdk/lib"
+          python3 "$GITHUB_WORKSPACE/ios/ConnectionTests/openssh.py"
   foundation:
     runs-on: macos-15
     timeout-minutes: 40

@@ -1,5 +1,6 @@
 #ifndef WORKBENCH_GIT_H
 #define WORKBENCH_GIT_H
+#include "../Connections/SSH.h"
 #include <stddef.h>
 typedef struct git_repository git_repository;
 typedef int (*WGRow)(void *context, const char *value, int flags);
