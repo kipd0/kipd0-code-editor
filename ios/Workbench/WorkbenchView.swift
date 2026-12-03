@@ -41,14 +41,16 @@ struct WorkbenchView: View {
     @State private var deletion: Entry?
     @State private var discarding = false
     @State private var closing = false
-    @State private var pendingLeave: (@MainActor () async throws -> Void)?
-    @State private var leavePaths: [[String]] = []
+    private struct LeaveRequest {
+        let paths: [[String]]
+        let action: @MainActor () async throws -> Void
+    }
+    @State private var pendingLeave: LeaveRequest?
 
     private func leaving(_ paths: [[String]], _ action: @escaping @MainActor () async throws -> Void) {
         let dirty = paths.filter { model.buffers[$0]?.dirty == true }
         if !model.autosaveEnabled && !dirty.isEmpty {
-            leavePaths = dirty
-            pendingLeave = action
+            pendingLeave = LeaveRequest(paths: dirty, action: action)
         } else {
             model.run {
                 for path in dirty { try await model.saveBuffer(path) }
@@ -173,26 +175,24 @@ struct WorkbenchView: View {
             Button("Discard Edits", role: .destructive) { model.run { try await model.close(); selection = nil } }
             Button("Cancel", role: .cancel) {}
         } message: { Text("Unsaved edits in all open tabs will be lost. Copy any edits you want to keep first.") }
-        .alert("Unsaved changes", isPresented: Binding(get: { pendingLeave != nil }, set: { if !$0 { pendingLeave = nil } })) {
-            Button("Save") { resolveLeave(discard: false) }
-            Button("Discard Changes", role: .destructive) { resolveLeave(discard: true) }
+        .alert("Unsaved changes", isPresented: Binding(get: { pendingLeave != nil }, set: { if !$0 { pendingLeave = nil } }), presenting: pendingLeave) { request in
+            Button("Save") { resolveLeave(request, discard: false) }
+            Button("Discard Changes", role: .destructive) { resolveLeave(request, discard: true) }
             Button("Cancel", role: .cancel) { pendingLeave = nil }
-        } message: { Text(leavePaths.compactMap(\.last).joined(separator: ", ")) }
+        } message: { Text($0.paths.compactMap(\.last).joined(separator: ", ")) }
         .alert("Workspace error", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button("OK") {}
         } message: { Text(model.error ?? "") }
     }
 
-    private func resolveLeave(discard: Bool) {
-        guard let action = pendingLeave else { return }
-        let paths = leavePaths
+    private func resolveLeave(_ request: LeaveRequest, discard: Bool) {
         pendingLeave = nil
         model.run {
-            for path in paths {
+            for path in request.paths {
                 if discard { try await model.reload(path) }
                 else { try await model.saveBuffer(path) }
             }
-            try await action()
+            try await request.action()
         }
     }
 

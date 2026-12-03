@@ -211,6 +211,7 @@ private struct ServerDetail: View {
     @State private var filename = ""
     @State private var pending: PendingUpload?
     @State private var sessions: [RemoteTerminal] = []
+    @State private var syncing = false
     @State private var presented: RemoteTerminal?
     @State private var sequence = 0
     @Environment(\.scenePhase) private var phase
@@ -222,6 +223,9 @@ private struct ServerDetail: View {
                 Button("Test Connection & Detect Platform") { probe() }.disabled(job != nil)
                 if job != nil { Button("Cancel Operation", role: .cancel) { job?.cancel() } }
                 if !status.isEmpty { Text(status).textSelection(.enabled) }
+            }
+            Section("Synchronization") {
+                Button("Batch Sync…") { syncing = true }.disabled(job != nil)
             }
             Section("Remote terminal") {
                 Button("New SSH Terminal") {
@@ -238,6 +242,9 @@ private struct ServerDetail: View {
             }
             files.disabled(job != nil)
         }.navigationTitle(server.label)
+        .sheet(isPresented: $syncing) {
+            SyncPanel(workspace: workspace, project: project, server: server, secret: $secret)
+        }
         .sheet(item: $presented) { session in
             RemoteTerminalView(session: session, canReconnect: { sessions.filter { !$0.finished }.count < 4 }, reconnect: openTerminal)
         }
