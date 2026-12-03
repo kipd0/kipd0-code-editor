@@ -14,7 +14,7 @@ fi
 for sdk in "${@:-macosx}"; do
     platform=()
     case "$sdk" in
-        macosx) arch=$(uname -m) ;;
+        macosx) arch=$(uname -m); platform=(-DCMAKE_OSX_DEPLOYMENT_TARGET="$(sw_vers -productVersion)") ;;
         iphoneos) arch=arm64; platform=(-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0) ;;
         iphonesimulator) arch=$(uname -m); platform=(-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0) ;;
         *) exit 2 ;;
