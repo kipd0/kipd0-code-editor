@@ -62,8 +62,9 @@ final class PersistenceTests: XCTestCase {
         button("Go to Line")
         let line = app.textFields["Line number"]
         line.tap()
-        line.typeText("1")
-        button("Go")
-        XCTAssertFalse(line.exists)
+        line.typeText("1\n")
+        let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: line)
+        XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 10), .completed, app.debugDescription)
+        XCTAssertEqual(source.value as? String, "// let answer = 42")
     }
 }

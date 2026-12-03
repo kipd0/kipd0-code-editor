@@ -255,6 +255,8 @@ struct WorkbenchView: View {
                     TextField(searchMode == "Go to Line" ? "Line number" : "Search", text: $query)
                         .textFieldStyle(.roundedBorder).padding(.horizontal)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .submitLabel(searchMode == "Go to Line" ? .go : .search)
+                        .onSubmit { if searchMode == "Go to Line" { goToLine() } }
                 }
                 if searchMode == "Local History", let file = model.file {
                     if versions.isEmpty { Text("No earlier saved versions") }
@@ -265,7 +267,10 @@ struct WorkbenchView: View {
                         }
                     }
                 } else if searchMode == "Go to Line" {
-                    Button("Go") { goToLine() }.disabled(Int(query) == nil)
+                    Button("Go") { goToLine() }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .disabled(Int(query) == nil)
                 } else if searchMode == "Command Palette" {
                     let commands = ["Quick Open", "Project Search"] + (model.file == nil ? [] : ["Find in File", "Go to Line", "Save", "Toggle Comment", "Matching Delimiter"] + (model.buffers[model.file ?? []]?.large == true ? [] : ["Fold / Unfold", "Add Cursor", "Clear Extra Cursors"]))
                     List(commands.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }, id: \.self) { command in
