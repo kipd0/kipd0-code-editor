@@ -49,11 +49,28 @@ final class Workspace: ObservableObject {
         }
     }
 
+    @Published var autosaveEnabled = UserDefaults.standard.object(forKey: "autosaveEnabled") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(autosaveEnabled, forKey: "autosaveEnabled")
+            rescheduleAutosaves()
+        }
+    }
+    @Published var autosaveDelay = min(30, max(1, UserDefaults.standard.object(forKey: "autosaveDelay") as? Int ?? 2)) {
+        didSet {
+            UserDefaults.standard.set(autosaveDelay, forKey: "autosaveDelay")
+            rescheduleAutosaves()
+        }
+    }
+    private func rescheduleAutosaves() {
+        for path in tabs where buffers[path]?.dirty == true { changed(path) }
+    }
     private func changed(_ path: [String]) {
         scheduleJournal(path)
         autosaves[path]?.cancel()
+        guard autosaveEnabled else { autosaves[path] = nil; return }
+        let delay = UInt64(autosaveDelay) * 1_000_000_000
         autosaves[path] = Task {
-            do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
+            do { try await Task.sleep(nanoseconds: delay) } catch { return }
             autosaves[path] = nil
             do { try await saveBuffer(path) } catch { self.error = error.localizedDescription }
         }
@@ -127,7 +144,8 @@ final class Workspace: ObservableObject {
     }
     private func persistTabs() { UserDefaults.standard.set(tabs, forKey: "editorTabs") }
     func closeTab(_ path: [String]) async throws {
-        try await save()
+        autosaves.removeValue(forKey: path)?.cancel()
+        journals.removeValue(forKey: path)?.cancel()
         buffers.removeValue(forKey: path)
         tabs.removeAll { $0 == path }
         if secondary == path { secondary = nil }
@@ -308,7 +326,7 @@ final class Workspace: ObservableObject {
         for path in tabs { try await saveBuffer(path) }
     }
 
-    private func saveBuffer(_ path: [String]) async throws {
+    func saveBuffer(_ path: [String]) async throws {
         while let write = writes[path] { try await write.value }
         guard let buffer = buffers[path], buffer.dirty else { return }
         let write = Task { @MainActor in

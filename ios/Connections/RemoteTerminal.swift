@@ -1,3 +1,5 @@
+import os.signpost
+import Darwin
 import SwiftUI
 import WebKit
 
@@ -9,6 +11,21 @@ private final class TerminalPipe {
     private var keyboard = Data()
     private var size: (Int32, Int32) = (80, 24)
     private var closed = false
+
+    private let wake = Pipe()
+    private let canWake: Bool
+    var wakeFD: Int32 { canWake ? wake.fileHandleForReading.fileDescriptor : -1 }
+
+    init() {
+        let fd = wake.fileHandleForWriting.fileDescriptor
+        canWake = fcntl(fd, F_SETFL, O_NONBLOCK) == 0
+    }
+    private func signalInput() {
+        guard canWake else { return }
+        var byte: UInt8 = 1
+        // A full pipe already has a pending wakeup.
+        while Darwin.write(wake.fileHandleForWriting.fileDescriptor, &byte, 1) < 0 && errno == EINTR {}
+    }
 
     func close() {
         lock.lock()
@@ -22,11 +39,13 @@ private final class TerminalPipe {
         defer { lock.unlock() }
         guard !closed, keyboard.count + data.count <= 65536 else { return false }
         keyboard.append(data)
+        signalInput()
         return true
     }
     func resize(_ cols: Int, _ rows: Int) {
         lock.lock()
         size = (Int32(min(512, max(2, cols))), Int32(min(256, max(1, rows))))
+        signalInput()
         lock.unlock()
     }
     func read(_ buffer: UnsafeMutablePointer<UInt8>, _ capacity: Int, _ cols: inout Int32, _ rows: inout Int32) -> Int {
@@ -66,6 +85,8 @@ final class RemoteTerminal: NSObject, ObservableObject, Identifiable, WKNavigati
     let server: Server
     private var secret: String
     private let pipe = TerminalPipe()
+    private static let performanceLog = OSLog(subsystem: "Workbench", category: .pointsOfInterest)
+    private var renderInterval: OSSignpostID?
     private var task: Task<Void, Never>?
     private let job = SSHJob()
     @Published var state = "Opening terminal…"
@@ -97,7 +118,12 @@ final class RemoteTerminal: NSObject, ObservableObject, Identifiable, WKNavigati
         end("Terminal page could not be opened.")
     }
     fileprivate func receive(_ message: [String: Any]) {
-        if message["drained"] as? Bool == true { pipe.acknowledged(); return }
+        if message["drained"] as? Bool == true {
+            guard renderInterval != nil else { return }
+            finishRenderInterval()
+            pipe.acknowledged()
+            return
+        }
         guard !finished else { return }
         if let cols = message["cols"] as? Int, let rows = message["rows"] as? Int { pipe.resize(cols, rows) }
         if let input = message["input"] as? String { send(input) }
@@ -109,10 +135,14 @@ final class RemoteTerminal: NSObject, ObservableObject, Identifiable, WKNavigati
     private func connect() {
         state = "Connecting…"
         let buffers = SSHBuffers(), pipe = self.pipe
+        buffers.wakeFD = pipe.wakeFD
         buffers.terminalInput = pipe.read
         buffers.terminalOutput = { [weak self] data in
             pipe.deliver { [weak self] in
                 guard let self, !self.finished else { pipe.acknowledged(); return }
+                let interval = OSSignpostID(log: Self.performanceLog)
+                self.renderInterval = interval
+                os_signpost(.begin, log: Self.performanceLog, name: "Terminal WebKit write", signpostID: interval)
                 WSRenderChunk(self.web, data.base64EncodedString()) {
                     self.end("Terminal rendering failed.")
                 }
@@ -131,8 +161,15 @@ final class RemoteTerminal: NSObject, ObservableObject, Identifiable, WKNavigati
             catch { if !finished { end(error.localizedDescription) } }
         }
     }
+    private func finishRenderInterval() {
+        if let interval = renderInterval {
+            os_signpost(.end, log: Self.performanceLog, name: "Terminal WebKit write", signpostID: interval)
+            renderInterval = nil
+        }
+    }
     func end(_ message: String = "Disconnected.") {
         guard !finished else { return }
+        finishRenderInterval()
         finished = true
         state = message
         secret = ""
@@ -151,6 +188,8 @@ private struct TerminalScreen: UIViewRepresentable {
 
 struct RemoteTerminalView: View {
     @ObservedObject var session: RemoteTerminal
+    let canReconnect: () -> Bool
+    let reconnect: () -> Void
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         VStack {
@@ -158,7 +197,8 @@ struct RemoteTerminalView: View {
                 Text("#\(session.number) · \(session.state)").font(.caption)
                 Spacer()
                 Button("Ctrl+C") { session.send("\u{3}") }.disabled(session.finished)
-                Button("Disconnect") { session.end() }.disabled(session.finished)
+                if session.finished { Button("Reconnect", action: reconnect).disabled(!canReconnect()) }
+                else { Button("Disconnect") { session.end() } }
                 Button("Back") { dismiss() }
             }.padding(.horizontal)
             TerminalScreen(web: session.web)

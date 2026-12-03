@@ -135,6 +135,7 @@ final class SSHBuffers {
     var truncated = false
     let limit: Int
     var terminalOutput: ((Data) -> Void)?
+    var wakeFD: Int32 = -1
     var terminalInput: ((UnsafeMutablePointer<UInt8>, Int, inout Int32, inout Int32) -> Int)?
     init(limit: Int = Int(WS_MAX_FILE)) { self.limit = limit }
 
@@ -169,7 +170,7 @@ final class SSHBuffers {
     }
     func command(_ c: OpaquePointer, text: String, pty: Bool = false) throws -> Int32 {
         var code: Int32 = -1
-        try checkedSSH(ws_command(c, text, pty ? 1 : 0, &code, Self.output, Self.input, context))
+        try checkedSSH(ws_command_wake(c, text, pty ? 1 : 0, &code, Self.output, Self.input, context, wakeFD))
         return code
     }
 }

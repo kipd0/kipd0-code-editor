@@ -225,11 +225,7 @@ private struct ServerDetail: View {
             }
             Section("Remote terminal") {
                 Button("New SSH Terminal") {
-                    sessions.removeAll { $0.finished }
-                    sequence += 1
-                    let session = RemoteTerminal(server: server, secret: secret, number: sequence)
-                    sessions.append(session)
-                    presented = session
+                    openTerminal()
                 }.disabled(sessions.filter { !$0.finished }.count >= 4)
                 ForEach(sessions) { session in
                     Button("Open terminal #\(session.number)") { presented = session }
@@ -242,7 +238,9 @@ private struct ServerDetail: View {
             }
             files.disabled(job != nil)
         }.navigationTitle(server.label)
-        .sheet(item: $presented) { RemoteTerminalView(session: $0) }
+        .sheet(item: $presented) { session in
+            RemoteTerminalView(session: session, canReconnect: { sessions.filter { !$0.finished }.count < 4 }, reconnect: openTerminal)
+        }
         .alert(item: $challenge) { change in
             let previous = change.old.map { "Previously trusted: " + change.fingerprint($0) + "\n" } ?? ""
             return Alert(title: Text(change.old == nil ? "Verify first host key" : "Server key changed"),
@@ -280,8 +278,24 @@ private struct ServerDetail: View {
             if case .failure(let error) = result { status = error.localizedDescription }
             exportFile = nil
         }
-        .onChange(of: phase) { if $0 == .background { disconnect() } }
+        .onChange(of: phase) { phase in
+            if phase == .background {
+                job?.cancel()
+                secret = ""
+            }
+        }
         .onDisappear { disconnect() }
+    }
+    private func openTerminal() {
+        guard sessions.filter({ !$0.finished }).count < 4 else { return }
+        // Retain recent disconnected screens so their scrollback stays accessible.
+        while sessions.count >= 8, let index = sessions.firstIndex(where: { $0.finished }) {
+            sessions.remove(at: index)
+        }
+        sequence += 1
+        let session = RemoteTerminal(server: server, secret: secret, number: sequence)
+        sessions.append(session)
+        presented = session
     }
     private var login: some View {
         Section("\(server.user)@\(server.host):\(server.port)") {

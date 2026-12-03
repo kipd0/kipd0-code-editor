@@ -2,6 +2,7 @@
 #include <libssh2.h>
 #include <libssh2_sftp.h>
 #include <netdb.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -106,6 +107,14 @@ const char *ws_auth(WSClient *c, const uint8_t pin[32], const char *user, const 
 }
 const char *ws_command(WSClient *c, const char *command, int pty, int *status,
                        WSOutput output, WSInput input, void *context) {
+    return ws_command_wake(c, command, pty, status, output, input, context, -1);
+}
+const char *ws_command_wake(WSClient *c, const char *command, int pty, int *status,
+                            WSOutput output, WSInput input, void *context, int wake_fd) {
+    if(pty) {
+        int enabled = 1;
+        setsockopt(c->fd, IPPROTO_TCP, TCP_NODELAY, &enabled, sizeof(enabled));
+    }
     if(!c->authenticated) return "Authentication required.";
     LIBSSH2_CHANNEL *ch = libssh2_channel_open_session(c->session);
     if(!ch) return "Server refused a session.";
@@ -141,9 +150,16 @@ const char *ws_command(WSClient *c, const char *command, int pty, int *status,
             else if(n < 0 && n != LIBSSH2_ERROR_EAGAIN) goto done;
         }
         if(!progress) {
-            struct pollfd p = {c->fd, POLLIN, 0};
-            if(poll(&p, 1, 25) < 0 && errno != EINTR) goto done;
-            if(p.revents & (POLLERR | POLLNVAL | POLLHUP)) goto done;
+            short events = POLLIN;
+            if((pending || cols) && (libssh2_session_block_directions(c->session) & LIBSSH2_SESSION_BLOCK_OUTBOUND))
+                events |= POLLOUT;
+            struct pollfd fds[] = {{c->fd, events, 0}, {wake_fd, POLLIN, 0}};
+            if(poll(fds, 2, wake_fd >= 0 ? -1 : 25) < 0 && errno != EINTR) goto done;
+            if(fds[1].revents & POLLIN) {
+                char signals[256];
+                (void)read(wake_fd, signals, sizeof(signals));
+            }
+            if(fds[0].revents & (POLLERR | POLLNVAL | POLLHUP)) goto done;
         }
     }
     libssh2_session_set_blocking(c->session, 1);

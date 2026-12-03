@@ -7,6 +7,7 @@ import os
 import pathlib
 import pwd
 import resource
+import statistics
 import socket
 import subprocess
 import tempfile
@@ -171,6 +172,64 @@ Subsystem sftp internal-sftp
 
             assert command(client, None, 1, c.byref(status), out, send, None) is None
             assert b'35 90' in streams[0] and interrupted and status.value == 17 and time.monotonic()-started < 10, streams[0]
+            # Queue input from another thread while the SSH worker sleeps in poll.
+            # Compare the timeout fallback with the descriptor used by the app.
+            wake_command = bind('ws_command_wake', S, P, S, I, c.POINTER(I), OUT, IN, P, I)
+            for use_wake in (False, True):
+                reader, writer = os.pipe()
+                idle = threading.Event()
+                echoed = threading.Event()
+                queue = []
+                received = bytearray()
+                samples = []
+
+                @IN
+                def read_input(_, buf, size, cols, rows):
+                    if not queue:
+                        idle.set()
+                        return 0
+                    data = queue.pop(0)
+                    c.memmove(buf, data, len(data))
+                    return len(data)
+
+                @OUT
+                def receive(_, buf, size, stream):
+                    received.extend(c.string_at(buf, size))
+                    if b'LATENCY' in received:
+                        received.clear()
+                        echoed.set()
+
+                def type_lines():
+                    for _ in range(10):
+                        if not idle.wait(3):
+                            break
+                        time.sleep(.007)
+                        started = time.monotonic()
+                        queue.append(b'# LATENCY\n')
+                        if use_wake:
+                            os.write(writer, b'x')
+                        if not echoed.wait(3):
+                            break
+                        samples.append(1000 * (time.monotonic() - started))
+                        echoed.clear()
+                        idle.clear()
+                        # Let remaining prompt output settle before the next key.
+                        time.sleep(.03)
+                        idle.set()
+                    queue.append(b'exit\n')
+                    os.write(writer, b'x')
+
+                producer = threading.Thread(target=type_lines)
+                producer.start()
+                try:
+                    assert wake_command(client, None, 1, c.byref(status), receive, read_input,
+                                        None, reader if use_wake else -1) is None
+                    producer.join()
+                    assert len(samples) == 10
+                    print(f'PTY loopback median enqueue-to-echo ({use_wake=}) {statistics.median(samples):.2f} ms')
+                finally:
+                    os.close(reader)
+                    os.close(writer)
             root = folder/'files'
             root.mkdir()
             (root/'sub').mkdir()

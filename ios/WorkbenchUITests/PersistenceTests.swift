@@ -66,6 +66,27 @@ final class PersistenceTests: XCTestCase {
         let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: line)
         XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 10), .completed, app.debugDescription)
         XCTAssertEqual(source.value as? String, "// let answer = 42")
+
+        button("Settings")
+        let autosave = app.switches["Autosave"]
+        autosave.tap()
+        button("Done")
+        source.tap()
+        source.typeText("x")
+        button("Projects")
+        let prompt = app.alerts["Unsaved changes"]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 10))
+        prompt.buttons["Cancel"].tap()
+        XCTAssertTrue((source.value as? String)?.contains("x") == true)
+        button("Projects")
+        prompt.buttons["Discard Changes"].tap()
+        button(project)
+        button("Sources")
+        button("main.swift")
+        XCTAssertEqual(source.value as? String, "// let answer = 42")
+        button("Settings")
+        autosave.tap()
+        button("Done")
     }
 
     func testGitWorkingAndStagedDiff() {
