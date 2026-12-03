@@ -68,14 +68,23 @@ final class PersistenceTests: XCTestCase {
         XCTAssertEqual(source.value as? String, "// let answer = 42")
 
         button("Settings")
-        let autosave = app.switches["Autosave"]
-        autosave.tap()
+        let autosave = app.switches["settings.autosave"]
+        func setAutosave(_ enabled: Bool) {
+            XCTAssertTrue(autosave.waitForExistence(timeout: 10))
+            let value = enabled ? "1" : "0"
+            if autosave.value as? String != value { autosave.tap() }
+            let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: autosave)
+            XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed, app.debugDescription)
+        }
+        setAutosave(false)
         button("Done")
         source.tap()
         source.typeText("x")
+        XCTAssertTrue(app.staticTexts["Unsaved changes"].waitForExistence(timeout: 5), app.debugDescription)
         button("Projects")
-        let prompt = app.alerts["Unsaved changes"]
-        XCTAssertTrue(prompt.waitForExistence(timeout: 10))
+        let prompt = app.alerts.containing(.button, identifier: "Discard Changes").firstMatch
+        XCTAssertTrue(prompt.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(prompt.label == "Unsaved changes" || prompt.staticTexts["Unsaved changes"].exists, app.debugDescription)
         prompt.buttons["Cancel"].tap()
         XCTAssertTrue((source.value as? String)?.contains("x") == true)
         button("Projects")
@@ -85,7 +94,7 @@ final class PersistenceTests: XCTestCase {
         button("main.swift")
         XCTAssertEqual(source.value as? String, "// let answer = 42")
         button("Settings")
-        autosave.tap()
+        setAutosave(true)
         button("Done")
     }
 

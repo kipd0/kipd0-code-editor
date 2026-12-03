@@ -4,6 +4,7 @@ on:
     branches:
       - milestone-3-git
       - milestone-4-connections
+      - milestone-5-sync
     paths:
       - 'ios/**'
       - '.github/workflows/ipa-only.yml'

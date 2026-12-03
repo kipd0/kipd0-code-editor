@@ -88,6 +88,12 @@ final class SSHJob: @unchecked Sendable {
         if let active { ws_cancel(active) }
     }
 
+    func checkCancellation() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        if stopped { throw CancellationError() }
+    }
+
     private func perform<T>(_ server: Server, secret: String, _ work: (OpaquePointer) throws -> T) throws -> T {
         guard let client = ws_new() else { throw GitFailure("Could not initialize SSH.") }
         defer {
