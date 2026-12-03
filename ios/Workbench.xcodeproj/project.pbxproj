@@ -5,11 +5,15 @@
 	};
 	objectVersion = 56;
 	objects = {
+        C0D27DA89BB4EAC2EA9A9E12 = { isa = PBXFileReference; lastKnownFileType = text; path = "Connections/licenses/libssh2.txt"; sourceTree = SOURCE_ROOT; };
+        359E847DA2DD1D61EE50A774 = { isa = PBXBuildFile; fileRef = C0D27DA89BB4EAC2EA9A9E12; };
+        9E79C2D64F330D8904C8FAFD = { isa = PBXFileReference; lastKnownFileType = text; path = "Connections/licenses/OpenSSL.txt"; sourceTree = SOURCE_ROOT; };
+        34F09D3715A0E8682A6FE1B0 = { isa = PBXBuildFile; fileRef = 9E79C2D64F330D8904C8FAFD; };
         8819968F1D29626929755739 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Connections/LocalConsole.swift"; sourceTree = SOURCE_ROOT; };
         B4CAD47461F808C0A8228660 = { isa = PBXBuildFile; fileRef = 8819968F1D29626929755739; };
         000000000000000000000120 = { isa = PBXFileReference; lastKnownFileType = text; path = "Git/libgit2-COPYING.txt"; sourceTree = SOURCE_ROOT; };
         000000000000000000000121 = { isa = PBXBuildFile; fileRef = 000000000000000000000120; };
-        000000000000000000000122 = { isa = PBXResourcesBuildPhase; files = (000000000000000000000121, ); buildActionMask = 2147483647; runOnlyForDeploymentPostprocessing = 0; };
+        000000000000000000000122 = { isa = PBXResourcesBuildPhase; files = (000000000000000000000121, 359E847DA2DD1D61EE50A774, 34F09D3715A0E8682A6FE1B0, ); buildActionMask = 2147483647; runOnlyForDeploymentPostprocessing = 0; };
 		000000000000000000000102 = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "Git/WorkbenchGit.c"; sourceTree = SOURCE_ROOT; };
 		000000000000000000000112 = { isa = PBXBuildFile; fileRef = 000000000000000000000102; };
 		000000000000000000000101 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Git/GitPanel.swift"; sourceTree = SOURCE_ROOT; };
@@ -56,7 +60,7 @@
 			isa = "PBXGroup";
 			sourceTree = "<group>";
 			path = "Workbench";
-			children = ("000000000000000000000001", "8819968F1D29626929755739", "000000000000000000000120", "000000000000000000000102", "000000000000000000000101", "000000000000000000000100", "000000000000000000000002", "000000000000000000000003", "000000000000000000000004", "000000000000000000000005", "000000000000000000000006", );
+			children = ("000000000000000000000001", "C0D27DA89BB4EAC2EA9A9E12", "9E79C2D64F330D8904C8FAFD", "8819968F1D29626929755739", "000000000000000000000120", "000000000000000000000102", "000000000000000000000101", "000000000000000000000100", "000000000000000000000002", "000000000000000000000003", "000000000000000000000004", "000000000000000000000005", "000000000000000000000006", );
 		};
 		000000000000000000000008 = {
 			isa = "PBXBuildFile";
@@ -105,7 +109,7 @@
                 SWIFT_OBJC_BRIDGING_HEADER = "Git/WorkbenchGit.h";
                 HEADER_SEARCH_PATHS = "$(SRCROOT)/.git-build/$(PLATFORM_NAME)/include";
                 LIBRARY_SEARCH_PATHS = "$(SRCROOT)/.git-build/$(PLATFORM_NAME)/lib";
-                OTHER_LDFLAGS = ("-lgit2", "-lz", "-framework", "Security", "-framework", "CoreFoundation", );
+                OTHER_LDFLAGS = ("-lgit2", "-lssh2", "-lcrypto", "-lz", "-framework", "Security", "-framework", "CoreFoundation", );
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				ENABLE_TESTABILITY = "YES";
 			};
@@ -121,7 +125,7 @@
                 SWIFT_OBJC_BRIDGING_HEADER = "Git/WorkbenchGit.h";
                 HEADER_SEARCH_PATHS = "$(SRCROOT)/.git-build/$(PLATFORM_NAME)/include";
                 LIBRARY_SEARCH_PATHS = "$(SRCROOT)/.git-build/$(PLATFORM_NAME)/lib";
-                OTHER_LDFLAGS = ("-lgit2", "-lz", "-framework", "Security", "-framework", "CoreFoundation", );
+                OTHER_LDFLAGS = ("-lgit2", "-lssh2", "-lcrypto", "-lz", "-framework", "Security", "-framework", "CoreFoundation", );
 			};
 		};
 		000000000000000000000012 = {
