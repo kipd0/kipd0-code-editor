@@ -157,8 +157,10 @@ const char *ws_command_wake(WSClient *c, const char *command, int pty, int *stat
             if(poll(fds, 2, wake_fd >= 0 ? -1 : 25) < 0 && errno != EINTR) goto done;
             if(fds[1].revents & POLLIN) {
                 char signals[256];
-                (void)read(wake_fd, signals, sizeof(signals));
+                ssize_t n = read(wake_fd, signals, sizeof(signals));
+                if(n == 0 || (n < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)) goto done;
             }
+            if(fds[1].revents & (POLLERR | POLLNVAL | POLLHUP)) goto done;
             if(fds[0].revents & (POLLERR | POLLNVAL | POLLHUP)) goto done;
         }
     }
