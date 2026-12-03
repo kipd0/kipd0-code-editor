@@ -1,9 +1,10 @@
-# Milestone 1 · Foundation / Build 01
+# kipd0 Code Editor · Milestone status
 
 - [x] Build 01 implementation on `milestone-1-foundation`
 - [x] Physical iPad acceptance, including Apple Files visibility (owner-reported)
 - [x] Foundation 1 accepted by owner; approved to prepare the Build 02 branch
-- [ ] Build 02 — Editor (checkpoint; optimized CI passed and owner reports large-file typing works; remaining implementation gates open)
+- [x] Build 02 — Professional Editor implementation, macOS CI and downloadable unsigned IPA
+- [ ] Physical iPad acceptance of the new Build 02 IPA. See the device checklist below.
 - [ ] Builds 03–10 deferred
 
 ## Implemented
@@ -89,3 +90,42 @@ Changed SourceEditor.swift, Workspace.swift, WorkbenchView.swift and STATUS.md o
 ### Optimized Build 02 retest — 2026-12-02
 
 [Commit 30a63c2](https://github.com/kipd0/kipd0-code-editor/commit/30a63c2caadd1d28375658be20f39043b08ec48c) passed [CI run 46933112954](https://github.com/kipd0/kipd0-code-editor/actions/runs/46933112954), including storage checks, iPad simulator workflow and unsigned device archive. [Unsigned IPA](https://github.com/kipd0/kipd0-code-editor/actions/runs/46933112954/artifacts/15636772819) and [simulator results](https://github.com/kipd0/kipd0-code-editor/actions/runs/46933112954/artifacts/15637116996) are present and not expired at inspection. Following the prior 1 MiB typing lag report and mitigation, the owner reports that it works now. Record qualitative owner-reported resolution of the typing regression; no quantified latency or independently observed hardware result, and no explicit per-case confirmation of large-file save/reopen, IME, undo or other regressions on this build. Required recovery, external folder access and editing essentials remain open. Keep this working checkpoint and finish Milestone 02 before advancing; no scope deferral or merge authorized.
+
+## Build 02 — Professional Editor device handoff
+
+The editor still uses UIKit. Opening a file above 150,000 UTF-16 units takes the existing plain-text path. That path skips gutter layout, folding, multi-cursor editing, completion and syntax coloring. The normal character-input path does not scan for matches or rebuild a line index for a large file. On smaller files the gutter uses TextKit line fragments for wrapped lines and updates logical line starts around each edit.
+
+### Verified build · 2026-12-03
+
+Code commit `decaa67945d7223e620823a809593367cdb6c533` on `milestone-2-editor` passed GitHub Actions with Xcode 16.4. The macOS storage executable passed the original file safety checks, journal round trip and removal, restart recovery against an external edit, and previous-version retrieval. The iPad Pro 11-inch (M4) simulator ran the persistence UI test with zero failures. It covered project and file creation, explicit save, tabs, relaunch, commenting from the palette, autosave across another relaunch and Go to Line by keyboard. [Actions run](https://github.com/kipd0/kipd0-code-editor/actions/runs/47013628671) · [Simulator results](https://github.com/kipd0/kipd0-code-editor/actions/runs/47013628671/artifacts/15676805062)
+
+The unsigned device archive passed. The downloaded artifact matched GitHub’s SHA-256 digest. Inspection of the inner IPA verified the arm64 device executable, iPhone and iPad support, minimum OS 16.0, Files sharing and opening in place. The inner IPA is 260,826 bytes with SHA-256 `82829cea4c0d8622282a02355a163f3acfa33d2e75dd5bfee87a745adeb15bb9`. Unzip the GitHub artifact and sign the IPA for your device. [Unsigned IPA artifact](https://github.com/kipd0/kipd0-code-editor/actions/runs/47013628671/artifacts/15675974916) · [Signing instructions](docs/Signing.md)
+
+Earlier simulator runs exposed failures opening an empty file, presenting editor actions and waiting for the line sheet to dismiss. The shipped revision owns its TextKit stack, defers the accessory toolbar until focus, provides a direct palette button and accepts Return for line navigation. CI prefers the installed iPad runtime matching the SDK. The physical folder picker, third-party provider behavior, IME, hardware shortcuts, fold rendering, multi-cursor behavior and sustained 1 MiB typing/scrolling on this revision await device testing. The device checklist below is the next acceptance step.
+
+### Saving and reopening
+
+Edits schedule an atomic recovery snapshot under Application Support and autosave after two seconds of inactivity. Moving the app out of the foreground requests a journal flush. A recovered buffer retains its original disk baseline. If Files or a provider changed the source, Save reports a conflict and leaves the edits available to copy. A sudden termination before a snapshot completes can lose the latest input. The editor checks clean tabs for external changes on returning to the foreground. A coordinated save checks every dirty tab it writes.
+
+Restore Earlier Version lists up to four prior disk revisions per file. History holds up to 128 revisions across all files with a shared 32 MiB cap and stays outside project directories. Restoring enters the ordinary edit/autosave flow. Cursor and selection offsets are stored per project and path. Local history and cursor identity follow paths, so a rename starts a new history at the destination.
+
+Open External Folder grants access through Files and stores a bookmark. Reopen the folder from External folders or Recent projects. The app holds the security scope while the project is open and refreshes stale bookmarks when the provider permits. External roots have independent identifiers even when their display names match. Provider availability, write permission and offline file availability depend on the selected folder.
+
+### Editor behavior and limitations
+
+The Command Palette button and Command-Shift-P open the searchable command list. File options include literal find/replace, go to line, comment toggling, delimiter navigation, folding, cursor controls, reload and local history. Format JSON preserves the spelling and order of JSON tokens. Other languages use the existing lexical syntax colors. Matching Delimiter counts nested brackets and handles escaped quotes on a line. It can match punctuation inside comments or string literals.
+
+Add Cursor supports up to 32 secondary positions on ordinary-sized buffers. Folding acts on a selection or the indented body below a header. Navigation and palette commands address the primary pane. The coding keyboard accepts up to six space-separated keys in Settings and includes editable text templates. Drag the explorer divider on iPad to resize it. File loading still has the 2 MiB UTF-8 limit. Full grammar parsing, a minimap, Vim mode and language-aware formatting beyond JSON are outside this build.
+
+### Physical iPad checklist
+
+Use a disposable project for the conflict and recovery exercises. The earlier physical iPad report applies to the optimized checkpoint above. Hardware results for this build are pending.
+
+1. Open Rust, HTML and Java files with Unicode, CRLF, wrapped lines and a trailing empty line. In File options, use Go to Line on the first, last and an invalid line. Check glyph alignment while scrolling, changing font size, rotating and splitting the editor.
+2. In a source file type an opening bracket or quote, enter text, then type the closing delimiter. Press Return after an indented block header. Try Matching Delimiter, native undo/redo, emoji deletion, selection replacement and an IME composition. Toggle Comment twice across several lines with Command-/ and verify the original line endings.
+3. Fold an indented block from its header, then unfold it. Select multiple lines to fold a chosen body. Save while folded and check the complete source in Files. The fold is a presentation change and is cleared when editing resumes. One fold per pane is supported.
+4. Choose Add Cursor at a selection or insertion point, move the active cursor elsewhere and type. Confirm both edits, then undo. Clear Extra Cursors to resume ordinary typing. Open the command palette with Command-Shift-P, filter by command name and use Go to Line. Change the coding keys in Settings and insert a snippet using the software keyboard.
+5. Type in both panes, stop for three seconds, and inspect both saved files. Select a range, wait a second and relaunch. Check the reopened tabs and selection. Restore an earlier saved version, inspect the text, then check Files after autosave.
+6. Open an external folder and edit a file in place. Relaunch and open another file through its saved bookmark. With the editor backgrounded, change a clean file in Files and return. Try an unavailable provider and verify the reported error.
+7. To exercise recovery without racing autosave, open a file, change its disk contents independently while the editor stays active in Split View, then type into the original buffer. Wait for the conflict, force quit and relaunch. Check that the recovered buffer contains your typing and Files still contains the independent version. Copy the recovered text before confirming Reload from Disk.
+8. Repeat the accepted 1 MiB test at the beginning, middle and end. Type continuously, scroll, undo/redo, pause for autosave, type again and explicitly save. Reopen and compare the edits. Record iPad model, OS, keyboard and any visible stalls. Repeat the Foundation create/rename/delete, split, search and appearance checks.
