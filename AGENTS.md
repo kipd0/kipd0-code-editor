@@ -22,6 +22,18 @@ Hard requirements:
 - Use the simulator and physical iPad/iPhone when available. Cloud/Linux-only agents must not fabricate Xcode results; rely on macOS CI and report uncertainty. If CI cannot run, document exact commands and blockers. Maintain a last-known-good build and checkpoint commits/tags if authorized. Do not sacrifice data safety to hit a date.
 - The ten milestones are a priority schedule, NOT a promise of one day each or a completed product in ten days. User has a short initial development window; stages 1–6 are the core target. Complete later stages only when quality gates pass. If scope overruns, stop at a working checkpoint and record the next smallest task.
 
+### Usage conservation requirements (owner-approved)
+
+- Run relevant local tests before pushing.
+- Commit and push all completed changes on the assigned branch.
+- Update STATUS.md with the implementation status and manual testing instructions.
+- Trigger the necessary GitHub Actions workflows once. If pushing already triggers them, do not dispatch duplicate runs.
+- Do not wait for CI or the IPA build to finish.
+- Do not repeatedly poll GitHub Actions.
+- Provide the commit SHA and workflow links (or workflow page links if the run URLs are not available yet), then stop immediately.
+
+The owner will monitor CI, download the IPA and perform physical iPad testing. CI verification remains pending until actual results are available. This handoff rule takes precedence over any instruction to wait for remote CI completion during an implementation task; it does not waive local tests, full CI, security or data-safety gates, or the requirement to accurately document failures and untested behavior. Inspect existing CI results at the start of the next task and investigate failures when explicitly assigned; never claim unobserved success.
+
 ## 3. Architecture and technology
 Prefer Swift + SwiftUI for app shell and UIKit bridges as needed. Evaluate CodeMirror 6 bundled offline in WKWebView versus a maintained native editing engine; use a small spike on iPad before locking it in. CodeMirror must use local assets (no CDN), a narrow validated bridge, incremental edits rather than serializing full documents on every key, and robust IME/Unicode, selection, undo, keyboard and accessibility behavior. If native alternative wins, record why. Avoid maintaining a custom parser/editor unless justified.
 Use a maintained iOS-compatible libgit2 binding/integration for genuine local Git (verify features, auth and license); never simulate Git with GitHub API. Choose a maintained SSH implementation after proving iOS device build, host-key verification, SSH key/password auth, SFTP, PTY/exec, cancellation and security; SwiftTerm is a candidate terminal renderer, not an SSH transport. Prefer WKWebView for isolated HTML preview, Keychain for secrets, native file coordination/bookmarks and platform APIs for storage. Evaluate dependencies for licensing, maintenance, architecture support, size and iOS compatibility, pin versions and include attribution. No compulsory third-party account. Keep deployment target explicit, prioritize user's iPad and current iOS/iPadOS, avoid needlessly requiring latest OS; verify device compatibility.
