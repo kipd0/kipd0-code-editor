@@ -4,7 +4,7 @@
 - [x] Physical iPad acceptance, including Apple Files visibility (owner-reported)
 - [x] Foundation 1 accepted by owner; approved to prepare the Build 02 branch
 - [x] Build 02 — Professional Editor implementation, macOS CI and downloadable unsigned IPA
-- [ ] Physical iPad acceptance of the new Build 02 IPA. See the device checklist below.
+- [x] Physical iPad acceptance of Build 02 — all 29 submitted device checks passed (owner-reported).
 - [ ] Builds 03–10 deferred
 
 ## Implemented
@@ -129,3 +129,18 @@ Use a disposable project for the conflict and recovery exercises. The earlier ph
 6. Open an external folder and edit a file in place. Relaunch and open another file through its saved bookmark. With the editor backgrounded, change a clean file in Files and return. Try an unavailable provider and verify the reported error.
 7. To exercise recovery without racing autosave, open a file, change its disk contents independently while the editor stays active in Split View, then type into the original buffer. Wait for the conflict, force quit and relaunch. Check that the recovered buffer contains your typing and Files still contains the independent version. Copy the recovered text before confirming Reload from Disk.
 8. Repeat the accepted 1 MiB test at the beginning, middle and end. Type continuously, scroll, undo/redo, pause for autosave, type again and explicitly save. Reopen and compare the edits. Record iPad model, OS, keyboard and any visible stalls. Repeat the Foundation create/rename/delete, split, search and appearance checks.
+
+
+### Build 02 physical iPad acceptance — 2026-12-03
+
+The owner submitted all 29 physical iPad checklist results as PASS for the final Build 02 IPA associated with code commit `decaa67945d7223e620823a809593367cdb6c533` and successful Actions run [47013628671](https://github.com/kipd0/kipd0-code-editor/actions/runs/47013628671). These are owner-reported device results, not independently observed measurements. All five checklist groups passed:
+
+- Editing essentials (8/8): line-number alignment while scrolling, Go to Line, bracket/quote pairing, Return indentation, undo/redo, commenting, folding without source loss, multi-cursor editing.
+- Editor interface (5/5): command palette, coding accessory symbols, custom keys/snippets, resizable explorer, restored tabs and cursor positions.
+- Autosave and recovery (4/4): autosave after 2–3 seconds, split-pane saving, recovery after force close, earlier saved version retrieval.
+- External folders (5/5): opening external folders, in-place create/edit, bookmark reopening after restart, external change detection, conflict protection.
+- Performance and regressions (7/7): smooth 1 MiB typing and scrolling, large-file undo/autosave/explicit save, small-file syntax/completion, search/find/replace, file/project CRUD, airplane-mode operation.
+
+The owner's earlier screenshot showed working lexical Rust highlighting and visible line numbers; minor cosmetic observations were the narrow EXPLORER label wrapping and possible slight gutter baseline offset. Owner subsequently reported line-number alignment test PASS. No quantitative latency, memory, exhaustive language/IME/provider matrix, or physical iPhone acceptance is claimed. Existing limitations remain: large-file plain-text fallback over 150,000 UTF-16 units, 2 MiB UTF-8 loading limit, bounded recovery/history, possible loss of newest input before recovery snapshot completion, provisional UIKit engine and lexical rather than full grammar highlighting. The device checklist is accepted at the reported level; the previous pending hardware status is superseded by this entry only for the submitted tests.
+
+Build 02 is an accepted working checkpoint. Preserve the verified [IPA](https://github.com/kipd0/kipd0-code-editor/actions/runs/47013628671/artifacts/15675974916). Next proposed step: owner authorizes merging `milestone-2-editor` into `main`, then create `milestone-3-git` from the merged main for Milestone 03. No merge, branch creation, or Milestone 03 implementation is performed by this documentation update.
