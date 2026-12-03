@@ -7,7 +7,8 @@
 - [x] Physical iPad acceptance of Build 02 — all 29 submitted device checks passed (owner-reported).
 - [x] Build 03 — core Git integration and physical iPad acceptance (44/44 owner-reported checks; simulator CI tracked separately)
 - [ ] Build 04 — owner-approved checkpoint merge; 21/22 latest iPad checks passed; external Files upload deferred, full CI failures unresolved (see Build 04 handoff below).
-- [ ] Builds 05–10 deferred
+- [ ] Build 05 — synchronization engine tested on Linux. App integration and acceptance are tracked below.
+- [ ] Builds 06–10 deferred
 
 ## Implemented
 
@@ -250,3 +251,13 @@ Earlier Termux device tests also passed saved-login persistence, invalid-passwor
 - [Foundation job](https://github.com/kipd0/kipd0-code-editor/actions/runs/47111466119/job/144271040488) failed in `PersistenceTests.testEditSaveAndRestore` at line 78 (unsaved-changes prompt wait); the Git working/staged diff UI test passed. Owner-reported manual Save/Discard/Cancel tests passed, but the simulator failure is not yet classified as automation-only. Inspect and resolve before full acceptance. The independent device archive is separate from full CI.
 
 **Next handoff:** retain the above issues as open follow-ups. Preserve current working terminal, autosave, SSH security and file-transfer behavior. Whole-project upload, incremental sync and conflict detection are Build 05 scope; dedicated remote build profiles are Build 06. No Build 05 branch or implementation is authorized by this merge request alone. To conserve Codex usage, implementation agents should run available local checks, push the scoped changes and report workflow links without repeatedly polling CI; the owner/ChatGPT can verify actual CI results separately. This is a handoff workflow preference, not a waiver of testing requirements in AGENTS.md.
+
+## Build 05 · Synchronization
+
+### Engine and transport checkpoint
+
+The recovered milestone branch started at `766f5e6` and includes the owner's documentation update at `0810e46`. The new Swift engine and C SFTP operations preview saved project files, detect changes with SHA-256, protect conflicts and remote-only files, and apply a reviewed batch over one authenticated SFTP session. App-private baseline records and an interrupted-transfer journal support retry. The Linux CI job now builds and exercises the production synchronization code against disposable OpenSSH.
+
+Local Linux checks with Swift 6.1.2 and the pinned, patched libssh2 passed. A first batch uploaded 40 files and adopted an identical server file. The unchanged repeat read and wrote zero SFTP file-content bytes. Two equal-length edits with restored timestamps uploaded 16 bytes total. Checks passed for exclusions, mode preservation, separate profiles and roots, stale previews, reviewed renames and deletions, conflicting edits, corrupt stages, socket interruption, restart recovery, concurrent publication, traversal, symlinks and a paced 192 KiB upload. The existing SSH authentication, PTY, exec and single-file SFTP checks passed. The original foreground-interrupt timeout reproduced locally. Its test now emits readiness from the foreground job and retains the original exit, resize and elapsed-time assertions.
+
+Checkpoint files are the engine, manifest, filesystem adapter and C operations under `ios/Sync/`, the SSH bridge and private SFTP header under `ios/Connections/`, `ios/SyncTests/`, `ios/ConnectionTests/openssh.py` and the Linux job in `.github/workflows/ios.yml`. The host command is `ios/SyncTests/test.sh` with the dependency paths set as in that job. The app entry point, device workflow and device checklist are in the subsequent handoff. Xcode and physical-device acceptance require separate verification.

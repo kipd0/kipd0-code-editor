@@ -1,6 +1,6 @@
 #include "SSH.h"
 #include <libssh2.h>
-#include <libssh2_sftp.h>
+#include "SFTPPrivate.h"
 #include <netdb.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -173,12 +173,22 @@ done:
     return err;
 }
 
-static int component_ok(const char *s) {
+LIBSSH2_SFTP *ws_open_sftp(WSClient *c, uint8_t *fingerprint) {
+    if(!c->authenticated) return NULL;
+    if(fingerprint) memcpy(fingerprint, c->hash, 32);
+    return libssh2_sftp_init(c->session);
+}
+
+int ws_valid_component(const char *s) {
     size_t n = strlen(s);
     if(!n || n > 255 || s[n-1] == '.' || s[n-1] == ' ' || strpbrk(s, "/\\:*?\"<>|")) return 0;
-    for(size_t i = 0; i < n; ++i) if((unsigned char)s[i] < 32) return 0;
+    for(size_t i = 0; i < n; ++i) if((unsigned char)s[i] < 32 || s[i] == 127) return 0;
     const char *devices[] = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"};
     size_t base = strcspn(s, ".");
+    while(base && s[base-1] == ' ') --base;
+    if(base == 5 && (!strncasecmp(s, "COM", 3) || !strncasecmp(s, "LPT", 3)) &&
+       (unsigned char)s[3] == 0xc2 && ((unsigned char)s[4] == 0xb9 ||
+       (unsigned char)s[4] == 0xb2 || (unsigned char)s[4] == 0xb3)) return 0;
     for(size_t i = 0; i < sizeof(devices)/sizeof(*devices); ++i)
         if(base == strlen(devices[i]) && !strncasecmp(s, devices[i], base)) return 0;
     if(base == 4 && (!strncasecmp(s, "COM", 3) || !strncasecmp(s, "LPT", 3)) && s[3] >= '0' && s[3] <= '9') return 0;
@@ -189,7 +199,7 @@ const char *ws_files(WSClient *c, const char *root, const char *relative, int op
     if(!c->authenticated) return "Authentication required.";
     if(length > WS_MAX_FILE || strlen(relative) >= 4096 || (*relative && relative[strlen(relative)-1] == '/')
        || (op != WS_LIST && !*relative)) return "Invalid path or transfer exceeds 8 MiB.";
-    LIBSSH2_SFTP *fs = libssh2_sftp_init(c->session);
+    LIBSSH2_SFTP *fs = ws_open_sftp(c, NULL);
     if(!fs) return "SFTP subsystem unavailable.";
     LIBSSH2_SFTP_HANDLE *file = NULL;
     char path[4096], parts[4096], temp[4096] = "";
@@ -201,7 +211,7 @@ const char *ws_files(WSClient *c, const char *root, const char *relative, int op
     char *rest = parts;
     while(*rest) {
         char *part = strsep(&rest, "/");
-        if(!component_ok(part)) goto done;
+        if(!ws_valid_component(part)) goto done;
         size_t used = strlen(path);
         if(used + strlen(part) + 2 >= sizeof(path)) goto done;
         if(path[used-1] != '/') strcat(path, "/");
@@ -223,7 +233,7 @@ const char *ws_files(WSClient *c, const char *root, const char *relative, int op
         while((n = libssh2_sftp_readdir(file, name, sizeof(name)-1, &a)) > 0) {
             if(++count > 4096) { err = "Directory exceeds the 4096 entry limit."; goto done; }
             name[n] = 0;
-            if(memchr(name, 0, n) || !component_ok(name) || !(a.flags & LIBSSH2_SFTP_ATTR_PERMISSIONS)) continue;
+            if(memchr(name, 0, n) || !ws_valid_component(name) || !(a.flags & LIBSSH2_SFTP_ATTR_PERMISSIONS)) continue;
             if(LIBSSH2_SFTP_S_ISREG(a.permissions) || LIBSSH2_SFTP_S_ISDIR(a.permissions))
                 entry(ctx, name, LIBSSH2_SFTP_S_ISDIR(a.permissions));
         }

@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
-      - name: Test pinned transport against disposable OpenSSH
+      - name: Test pinned SSH transport and batch synchronization against disposable OpenSSH
         run: |
           set -euo pipefail
           sudo apt-get update -qq
@@ -28,7 +28,8 @@ jobs:
           cmake -S "libssh2-$rev" -B build -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/sdk" -DCRYPTO_BACKEND=OpenSSL -DBUILD_EXAMPLES=OFF -DBUILD_TESTING=OFF
           cmake --build build --parallel 4 --target install
           export C_INCLUDE_PATH="$RUNNER_TEMP/sdk/include" LIBRARY_PATH="$RUNNER_TEMP/sdk/lib" LD_LIBRARY_PATH="$RUNNER_TEMP/sdk/lib"
-          /usr/bin/python3 "$GITHUB_WORKSPACE/ios/ConnectionTests/openssh.py"
+          swiftc --version
+          "$GITHUB_WORKSPACE/ios/SyncTests/test.sh"
   foundation:
     runs-on: macos-15
     timeout-minutes: 40

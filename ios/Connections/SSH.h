@@ -16,6 +16,7 @@ typedef size_t (*WSInput)(void *, uint8_t *, size_t, int *cols, int *rows);
 const char *ws_command(WSClient *, const char *command, int pty, int *status,
                        WSOutput, WSInput, void *);
 const char *ws_command_wake(WSClient *, const char *, int, int *, WSOutput, WSInput, void *, int wake_fd);
+int ws_valid_component(const char *name);
 typedef int (*WSEntry)(void *, const char *, int directory);
 enum { WS_LIST, WS_GET, WS_PUT, WS_MAX_FILE = 8 * 1024 * 1024 };
 const char *ws_files(WSClient *, const char *root, const char *relative, int op,

@@ -1,4 +1,5 @@
 """Exercise the production bridge with an isolated, loopback-only OpenSSH daemon."""
+import argparse
 import base64
 import contextlib
 import ctypes as c
@@ -7,8 +8,10 @@ import os
 import pathlib
 import pwd
 import resource
+import select
 import statistics
 import socket
+import socketserver
 import subprocess
 import tempfile
 import time
@@ -25,7 +28,39 @@ IN = c.CFUNCTYPE(N, P, P, N, c.POINTER(I), c.POINTER(I))
 ENTRY = c.CFUNCTYPE(I, P, S, I)
 
 
-def verify(folder):
+@contextlib.contextmanager
+def slow_link(port):
+    """Pace real encrypted client traffic to 96 KiB/s on a separate loopback port."""
+    class Forward(socketserver.BaseRequestHandler):
+        def handle(self):
+            with socket.create_connection(('127.0.0.1', port), timeout=10) as target:
+                for stream in (self.request, target):
+                    stream.settimeout(10)
+                while True:
+                    ready, _, _ = select.select([self.request, target], [], [], 10)
+                    if not ready:
+                        return
+                    for stream in ready:
+                        block = stream.recv(8192)
+                        if not block:
+                            return
+                        if stream is self.request:
+                            time.sleep(len(block) / (96 * 1024))
+                            target.sendall(block)
+                        else:
+                            self.request.sendall(block)
+
+    with socketserver.ThreadingTCPServer(('127.0.0.1', 0), Forward) as relay:
+        thread = threading.Thread(target=relay.serve_forever)
+        thread.start()
+        try:
+            yield relay.server_address[1]
+        finally:
+            relay.shutdown()
+            thread.join()
+
+
+def verify(folder, sync_driver):
     so = folder / 'bridge.so'
     subprocess.run(['cc', '-shared', '-fPIC', '-Wall', '-Werror', str(HERE.parent/'Connections/SSH.c'),
                     '-lssh2', '-lpthread', '-o', so], check=True)
@@ -153,7 +188,9 @@ Subsystem sftp internal-sftp
             assert command(client, b'printf hello; printf error >&2; exit 7', 0,
                            c.byref(status), out, IN(), None) is None
             assert status.value == 7 and streams == [b'hello', b'error']
-            lines = [b"stty size; printf '\\123\\111\\107\\116\\101\\114'; sleep 30\n"]
+            # Emit readiness from the foreground job itself. A marker from the
+            # interactive shell can precede tcsetpgrp and send Ctrl+C to bash.
+            lines = [b"""stty size; sh -c 'printf "\\123\\111\\107\\116\\101\\114"; exec sleep 30'\n"""]
             interrupted = False
             started = time.monotonic()
 
@@ -264,11 +301,17 @@ Subsystem sftp internal-sftp
             assert files(client, os.fsencode(root), b'interrupted', 2, payload, len(payload), entry, out, None)
             assert not (root/'interrupted').exists()
             print('PASS interrupted upload left destination unpublished')
+        if sync_driver:
+            with slow_link(port) as slow_port:
+                subprocess.run([sync_driver, str(folder), str(port), USER.decode(), str(slow_port)], check=True)
     finally:
         daemon.terminate()
         daemon.wait()
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--sync-driver', type=pathlib.Path)
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
-        verify(pathlib.Path(temp))
+        verify(pathlib.Path(temp), args.sync_driver)
