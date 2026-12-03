@@ -1,0 +1,4 @@
+#import <WebKit/WebKit.h>
+
+void WSRenderChunk(WKWebView * _Nonnull view, NSString * _Nonnull base64,
+                   void (^ _Nonnull failed)(void));

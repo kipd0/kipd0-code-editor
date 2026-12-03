@@ -113,9 +113,8 @@ final class RemoteTerminal: NSObject, ObservableObject, Identifiable, WKNavigati
         buffers.terminalOutput = { [weak self] data in
             pipe.deliver { [weak self] in
                 guard let self, !self.finished else { pipe.acknowledged(); return }
-                self.web.callAsyncJavaScript("window.receive(chunk)", arguments: ["chunk": data.base64EncodedString()],
-                                             in: nil, in: .page) { result in
-                    if case .failure = result { self.end("Terminal rendering failed.") }
+                WSRenderChunk(self.web, data.base64EncodedString()) {
+                    self.end("Terminal rendering failed.")
                 }
             }
         }
