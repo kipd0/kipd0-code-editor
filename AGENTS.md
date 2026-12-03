@@ -26,6 +26,10 @@ Hard requirements:
 
 - Run relevant local tests before pushing.
 - Commit and push all completed changes on the assigned branch.
+- Break large milestones into small, coherent implementation stages. After each completed stage, run the relevant available local checks, update STATUS.md with completed work, actual test results, remaining tasks and blockers, then commit and push that checkpoint to the assigned branch. Do not defer all commits or pushes until the entire milestone is finished.
+- Preserve recoverable progress before stopping, switching tasks or approaching a usage limit. If a stage cannot be completed, document its exact state and preserve coherent, safe partial work on the assigned branch as a clearly labeled checkpoint; do not claim it is complete or merge it into main.
+- On resuming a task, inspect git status, git diff, local commits and the remote branch first. Recover and preserve existing work rather than restarting implementation unnecessarily. Never discard unpushed changes or force-push to reconcile history.
+- Avoid unnecessary CI runs for intermediate checkpoints using existing supported workflow controls where available. Do not disable or weaken required tests, change CI configuration solely to suppress checks, or skip the necessary final milestone workflows. If checkpoint pushes automatically trigger CI, do not dispatch duplicate runs or wait for them.
 - Update STATUS.md with the implementation status and manual testing instructions.
 - Trigger the necessary GitHub Actions workflows once. If pushing already triggers them, do not dispatch duplicate runs.
 - Do not wait for CI or the IPA build to finish.
