@@ -1,0 +1,37 @@
+name: iOS IPA only (manual device testing)
+on:
+  push:
+    branches:
+      - milestone-3-git
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ipa-only.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ipa:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare pinned libgit2 for physical devices
+        run: scripts/prepare-git.sh iphoneos
+      - name: Archive unsigned device app
+        run: |
+          set -euo pipefail
+          xcodebuild archive -project Workbench.xcodeproj -scheme Workbench -destination generic/platform=iOS -archivePath Device.xcarchive CODE_SIGNING_ALLOWED=NO
+          mkdir Payload
+          cp -R Device.xcarchive/Products/Applications/Workbench.app Payload/
+          ditto -c -k --keepParent Payload ../kipd0-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kipd0-device-test-${{ github.sha }}
+          path: kipd0-unsigned.ipa
+          if-no-files-found: error
+      - name: Record testing status
+        run: |
+          echo 'Unsigned IPA for manual device testing. This workflow does not run simulator or host tests.' >> "$GITHUB_STEP_SUMMARY"
