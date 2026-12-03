@@ -27,6 +27,7 @@ struct WorkbenchView: View {
     @State private var versions: [URL] = []
     @State private var importing = false
     @State private var gitSelection: GitSelection?
+    @State private var servers = false
     @State private var console = false
     @State private var settings = false
     @AppStorage("explorerWidth") private var explorerWidth = 260.0
@@ -61,6 +62,7 @@ struct WorkbenchView: View {
                     .accessibilityLabel("Command Palette")
                     .keyboardShortcut("p", modifiers: [.command, .shift])
                     Menu {
+                        Button("Servers & Terminal") { servers = true }
                         Button("Local Commands") { console = true }
                         Button("Quick Open") { beginSearch("Quick Open") }.keyboardShortcut("p")
                         Button("Project Search") { beginSearch("Project Search") }.keyboardShortcut("f", modifiers: [.command, .shift])
@@ -109,6 +111,7 @@ struct WorkbenchView: View {
             }
         }
         .sheet(item: $gitSelection) { GitPanel(workspace: model, selection: $0) }
+        .sheet(isPresented: $servers) { if let project = model.project { ServerManager(project: project) } }
         .sheet(isPresented: $console) { if let project = model.project { LocalConsole(workspace: model, project: project) } }
         .sheet(isPresented: $settings) { Preferences() }
         .sheet(isPresented: Binding(get: { searchMode != nil }, set: { if !$0 { searchMode = nil } })) {
