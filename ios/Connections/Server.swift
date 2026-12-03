@@ -76,7 +76,7 @@ private func checkedSSH(_ error: UnsafePointer<CChar>?) throws {
 }
 
 // Each operation has an independent session, a serial worker and an interruptible socket.
-final class SSHJob {
+final class SSHJob: @unchecked Sendable {
     private let lock = NSLock()
     private var active: OpaquePointer?
     private var stopped = false

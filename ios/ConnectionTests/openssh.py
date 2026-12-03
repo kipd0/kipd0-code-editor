@@ -6,10 +6,15 @@ import hashlib
 import os
 import pathlib
 import pwd
+import resource
 import socket
 import subprocess
 import tempfile
 import time
+import secrets
+import threading
+
+import paramiko
 
 HERE = pathlib.Path(__file__).resolve().parent
 USER = pwd.getpwuid(os.getuid()).pw_name.encode()
@@ -38,6 +43,59 @@ def verify(folder):
     command = bind('ws_command', S, P, S, I, c.POINTER(I), OUT, IN, P)
     files = bind('ws_files', S, P, S, S, I, P, N, ENTRY, OUT, P)
 
+    # A second SSH server lets us observe credential delivery and optional SSH
+    # exit-status messages without changing any host accounts or PAM configuration.
+    password = secrets.token_urlsafe(24).encode()
+    attempts = []
+
+    class PasswordServer(paramiko.ServerInterface):
+        def check_auth_password(self, username, offered):
+            attempts.append(offered.encode() == password)
+            return paramiko.AUTH_SUCCESSFUL if username == 'tester' and attempts[-1] else paramiko.AUTH_FAILED
+
+        def check_channel_request(self, kind, chanid):
+            return paramiko.OPEN_SUCCEEDED if kind == 'session' else paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
+
+        def check_channel_exec_request(self, channel, request):
+            return request == b'no-status'
+
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen()
+        listener.settimeout(12)
+        host_key = paramiko.RSAKey.generate(2048)
+        server_errors = []
+
+        def serve():
+            try:
+                sock, _ = listener.accept()
+                with paramiko.Transport(sock) as transport:
+                    transport.add_server_key(host_key)
+                    transport.start_server(server=PasswordServer())
+                    channel = transport.accept(timeout=12)
+                    assert channel and channel.recv(1) == b''
+                    channel.close()
+            except Exception as error:
+                server_errors.append(error)
+
+        worker = threading.Thread(target=serve, daemon=True)
+        worker.start()
+        client = new()
+        try:
+            got = c.create_string_buffer(32)
+            assert connect(client, b'127.0.0.1', listener.getsockname()[1], got) is None
+            assert got.raw == hashlib.sha256(host_key.asbytes()).digest()
+            assert auth(client, bytes(32), b'tester', password, 0) and attempts == []
+            assert auth(client, got, b'tester', b'wrong', 0)
+            assert auth(client, got, b'tester', password, 0) is None and attempts == [False, True]
+            status = I(-1)
+            assert command(client, b'no-status', 0, c.byref(status), OUT(), IN(), None)
+        finally:
+            free(client)
+            worker.join(15)
+        assert not worker.is_alive() and not server_errors, server_errors
+        print('PASS password rejection/acceptance, no login before pin match, absent exit status')
+
     for key in ['host', 'identity']:
         subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', folder/key], check=True)
     fingerprint = hashlib.sha256(base64.b64decode((folder/'host.pub').read_bytes().split()[1])).digest()
@@ -55,7 +113,11 @@ UsePAM no
 PasswordAuthentication no
 Subsystem sftp internal-sftp
 ''')
-    daemon = subprocess.Popen(['/usr/sbin/sshd', '-D', '-e', '-f', conf])
+    # Bound the disposable SFTP process so an interrupted upload is reproducible.
+    def bound_server_files():
+        resource.setrlimit(resource.RLIMIT_FSIZE, (1024*1024, 1024*1024))
+
+    daemon = subprocess.Popen(['/usr/sbin/sshd', '-D', '-e', '-f', conf], preexec_fn=bound_server_files)
     try:
         for _ in range(60):
             if daemon.poll() is not None:
@@ -90,19 +152,25 @@ Subsystem sftp internal-sftp
             assert command(client, b'printf hello; printf error >&2; exit 7', 0,
                            c.byref(status), out, IN(), None) is None
             assert status.value == 7 and streams == [b'hello', b'error']
-            lines = [b'stty size; exit\n']
+            lines = [b"stty size; printf '\\123\\111\\107\\116\\101\\114'; sleep 30\n"]
+            interrupted = False
+            started = time.monotonic()
 
             @IN
             def send(_, buf, size, cols, rows):
+                nonlocal interrupted
                 if not lines:
-                    return 0
+                    if interrupted or b'SIGNAL' not in streams[0]:
+                        return 0
+                    interrupted = True
+                    lines.extend([b'exit 17\n', b'\x03'])
                 cols[0], rows[0] = 90, 35
                 data = lines.pop()
                 c.memmove(buf, data, len(data))
                 return len(data)
 
             assert command(client, None, 1, c.byref(status), out, send, None) is None
-            assert b'35 90' in streams[0], streams[0]
+            assert b'35 90' in streams[0] and interrupted and status.value == 17 and time.monotonic()-started < 10, streams[0]
             root = folder/'files'
             root.mkdir()
             (root/'sub').mkdir()
@@ -124,7 +192,6 @@ Subsystem sftp internal-sftp
             assert not list(root.rglob('.kipd0-*'))
             (root/'large').write_bytes(bytes(8*1024*1024+1))
             assert transfer(b'large', 1)
-            import threading
             timer = threading.Timer(.25, cancel, [client])
             timer.start()
             try:
@@ -132,6 +199,12 @@ Subsystem sftp internal-sftp
             finally:
                 timer.join()
             print('PASS fingerprint, changed pin, rejected key, key auth, exec streams/status, PTY input/resize, SFTP binary round trip, no overwrite, traversal/symlink refusal, size limit and cancellation')
+        with session() as client:
+            assert auth(client, fingerprint, USER, key, 1) is None
+            payload = bytes(2*1024*1024)
+            assert files(client, os.fsencode(root), b'interrupted', 2, payload, len(payload), entry, out, None)
+            assert not (root/'interrupted').exists()
+            print('PASS interrupted upload left destination unpublished')
     finally:
         daemon.terminate()
         daemon.wait()

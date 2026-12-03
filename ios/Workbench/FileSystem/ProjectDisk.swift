@@ -5,6 +5,7 @@ enum DiskError: String, LocalizedError {
     case name = "Use a single name without slashes, leading dots, or surrounding spaces."
     case link = "Symbolic links are unavailable in this workspace."
     case format = "Open a UTF-8 text file of 2 MiB or less."
+    case command = "Unsupported command or missing argument. Type help."
     case tabs = "Close a tab before opening another (20-tab limit)."
     case conflict = "The file changed on disk. Your edits are still open. Copy them before reloading."
     var errorDescription: String? { rawValue }
@@ -124,6 +125,15 @@ actor ProjectDisk {
 
     private func rejectLink(_ url: URL) throws {
         if (try? fm.destinationOfSymbolicLink(atPath: url.path)) != nil { throw DiskError.link }
+    }
+
+    func fileCommand(_ command: String, project name: String) throws -> String {
+        let parts = command.split(separator: " ", maxSplits: 1)
+        guard let verb = parts.first, verb == "ls" || (verb == "cat" && parts.count == 2)
+        else { throw DiskError.command }
+        let path = [name] + (parts.count == 2 ? parts[1].components(separatedBy: "/") : [])
+        if verb == "ls" { return try entries(path).map { $0.name + ($0.folder ? "/" : "") }.joined(separator: "\n") }
+        return String(try read(path).prefix(65536))
     }
 
     func localProjectURL(_ name: String) throws -> URL { try checked([name]) }

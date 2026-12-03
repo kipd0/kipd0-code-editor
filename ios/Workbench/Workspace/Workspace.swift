@@ -211,12 +211,7 @@ final class Workspace: ObservableObject {
                 return flags.filter { Int(entry.flags) & $0.0 != 0 }.map { $0.1 }.joined(separator: "+") + "  " + entry.path
             }.joined(separator: "\n")
         default:
-            let parts = command.split(separator: " ", maxSplits: 1)
-            guard let verb = parts.first, verb == "ls" || (verb == "cat" && parts.count == 2)
-            else { throw GitFailure("Unsupported command or missing argument. Type help.") }
-            let path = [name] + (parts.count == 2 ? parts[1].components(separatedBy: "/") : [])
-            if verb == "ls" { return try await disk.entries(path).map { $0.name + ($0.folder ? "/" : "") }.joined(separator: "\n") }
-            return String(try await disk.read(path).prefix(65536))
+            return try await disk.fileCommand(command, project: name)
         }
     }
 

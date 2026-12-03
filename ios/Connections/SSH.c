@@ -149,7 +149,7 @@ const char *ws_command(WSClient *c, const char *command, int pty, int *status,
     libssh2_session_set_blocking(c->session, 1);
     if(!libssh2_channel_close(ch)) {
         *status = libssh2_channel_get_exit_status(ch);
-        err = NULL;
+        err = *status < 0 ? "Channel closed without a confirmed exit status." : NULL;
     }
 done:
     libssh2_session_set_blocking(c->session, 1);

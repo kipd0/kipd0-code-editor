@@ -16,6 +16,9 @@ ssl=8cf17aaeb4599f8af87fefd810b5b5fee90fe69e
 ssh=a312b43325e3383c865a87bb1d26cb52e3292641
 fetch openssl/openssl "$ssl" 03154360ff8808ac38da7530cd69d211e105683e077e9835e48161493c3d0050
 fetch libssh2/libssh2 "$ssh" 2501e79b036b7fa50ac1f43d0151398049770fc5696d12bc8e4e293e082c545d
+if ! grep -Fq 'session->open_channel->exit_status = -1;' "$root/libssh2-$ssh/src/channel.c"; then
+    patch -d "$root/libssh2-$ssh" -p1 < scripts/ssh-exit-status.patch
+fi
 for sdk in "$@"; do
     prefix="$root/$sdk"
     mkdir -p "$prefix"/{lib,include}
