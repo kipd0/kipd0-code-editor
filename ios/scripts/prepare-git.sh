@@ -16,7 +16,7 @@ for sdk in "${@:-macosx}"; do
     case "$sdk" in
         macosx) arch=$(uname -m); platform=(-DCMAKE_OSX_DEPLOYMENT_TARGET="$(sw_vers -productVersion)") ;;
         iphoneos) arch=arm64; platform=(-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0) ;;
-        iphonesimulator) arch=$(uname -m); platform=(-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0) ;;
+        iphonesimulator) arch="arm64;x86_64"; platform=(-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0) ;;
         *) exit 2 ;;
     esac
     cmake -S "$src" -B "$root/build-$sdk" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
@@ -26,4 +26,7 @@ for sdk in "${@:-macosx}"; do
         -DBUILD_CLI=OFF -DUSE_SSH=OFF -DUSE_HTTPS=SecureTransport -DUSE_NTLMCLIENT=OFF \
         -DUSE_GSSAPI=OFF -DUSE_ICONV=OFF -DREGEX_BACKEND=builtin
     cmake --build "$root/build-$sdk" --parallel 4 --target install
+    if [[ "$sdk" == iphonesimulator ]]; then
+        xcrun lipo -verify_arch arm64 x86_64 "$root/$sdk/lib/libgit2.a"
+    fi
 done
