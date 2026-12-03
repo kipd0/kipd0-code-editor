@@ -67,4 +67,50 @@ final class PersistenceTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 10), .completed, app.debugDescription)
         XCTAssertEqual(source.value as? String, "// let answer = 42")
     }
+
+    func testGitWorkingAndStagedDiff() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        if app.buttons["Projects"].firstMatch.waitForExistence(timeout: 3) {
+            app.buttons["Projects"].firstMatch.tap()
+        }
+        let project = "Git-" + UUID().uuidString.prefix(8)
+        func tap(_ label: String) {
+            let control = app.buttons[label].firstMatch
+            let ready = NSPredicate(format: "exists == true AND hittable == true AND enabled == true")
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: control)],
+                                          timeout: 20), .completed, label)
+            control.tap()
+        }
+        func name(_ value: String) {
+            let field = app.alerts.textFields.firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 10))
+            field.tap()
+            field.typeText(value)
+            app.alerts.buttons["Apply"].tap()
+        }
+        tap("New Project")
+        name(project)
+        tap("explorer.newFile")
+        name("notes.txt")
+        let editor = app.textViews["source"].firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 20))
+        editor.tap()
+        editor.typeText("offline Git test")
+        tap("Projects")
+        tap("Manage " + project)
+        tap("Git Repository")
+        tap("Initialize Repository")
+        tap("Working diff")
+        let patch = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "+offline Git test")).firstMatch
+        XCTAssertTrue(patch.waitForExistence(timeout: 15))
+        tap("Done")
+        tap("Stage")
+        tap("Staged diff")
+        XCTAssertTrue(patch.waitForExistence(timeout: 15))
+        tap("Done")
+        tap("Unstage")
+        XCTAssertTrue(app.buttons["Working diff"].firstMatch.waitForExistence(timeout: 15))
+    }
 }

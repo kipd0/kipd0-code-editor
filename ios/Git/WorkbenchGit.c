@@ -15,7 +15,11 @@ static int fail(const char *reason) {
     return -1;
 }
 
-void wg_start(void) { git_libgit2_init(); }
+void wg_start(void) {
+    git_libgit2_init();
+    git_libgit2_opts(GIT_OPT_SET_SERVER_CONNECT_TIMEOUT, 15000);
+    git_libgit2_opts(GIT_OPT_SET_SERVER_TIMEOUT, 30000);
+}
 const char *wg_error(void) {
     const git_error *error = git_error_last();
     return error ? error->message : "Git operation failed.";
@@ -215,19 +219,30 @@ static int checkout(git_repository *repo, git_object *target) {
 int wg_branch(git_repository *repo, const char *name, int create) {
     git_commit *head = NULL;
     git_reference *ref = NULL;
+    git_transaction *tx = NULL;
     int rc;
     TRY(idle(repo));
     if (create) {
         TRY(git_revparse_single((git_object **)&head, repo, "HEAD^{commit}"));
         TRY(git_branch_create(&ref, repo, name, head, 0));
     } else {
-        TRY(clean(repo));
         TRY(git_branch_lookup(&ref, repo, name, GIT_BRANCH_LOCAL));
-        TRY(git_reference_peel((git_object **)&head, ref, GIT_OBJECT_COMMIT));
+        if (git_branch_is_head(ref) == 1) goto done;
+        TRY(git_transaction_new(&tx, repo));
+        TRY(git_transaction_lock_ref(tx, "HEAD"));
+        TRY(git_transaction_lock_ref(tx, git_reference_name(ref)));
+        if (git_branch_is_checked_out(ref)) {
+            rc = fail("That branch is checked out in another worktree.");
+            goto done;
+        }
+        TRY(clean(repo));
+        TRY(git_transaction_set_symbolic_target(tx, "HEAD", git_reference_name(ref), NULL, "switch branch"));
+        TRY(git_revparse_single((git_object **)&head, repo, git_reference_name(ref)));
         TRY(checkout(repo, (git_object *)head));
-        TRY(git_repository_set_head(repo, git_reference_name(ref)));
+        TRY(git_transaction_commit(tx));
     }
 done:
+    git_transaction_free(tx);
     git_reference_free(ref);
     git_commit_free(head);
     return rc;
@@ -348,7 +363,7 @@ int wg_sync(git_repository *repo, int push, WGConnection *c) {
     tracking = malloc(size);
     if (!spec || !tracking) { rc = fail("Insufficient memory."); goto done; }
     snprintf(tracking, size, "refs/remotes/origin/%s", branch);
-    snprintf(spec, size, "%s:%s", ref, push ? ref : tracking);
+    snprintf(spec, size, "%s%s:%s", push ? "" : "+", ref, push ? ref : tracking);
     git_strarray specs = { &spec, 1 };
     TRY(git_remote_create_anonymous(&remote, repo, c->url));
     if (push) {
@@ -364,7 +379,17 @@ int wg_sync(git_repository *repo, int push, WGConnection *c) {
     opts.follow_redirects = GIT_REMOTE_REDIRECT_NONE;
     opts.download_tags = GIT_REMOTE_DOWNLOAD_TAGS_NONE;
     TRY(network_result(git_remote_fetch(remote, &specs, &opts, NULL), c));
+    const git_remote_head **heads;
+    size_t count;
+    TRY(git_remote_ls(&heads, &count, remote));
+    size_t i = 0;
+    while (i < count && strcmp(heads[i]->name, ref)) ++i;
+    if (i == count) { rc = fail("The remote branch no longer exists."); goto done; }
     TRY(git_reference_lookup(&tip, repo, tracking));
+    if (!git_oid_equal(git_reference_target(tip), &heads[i]->oid)) {
+        rc = fail("Remote-tracking branch changed. Retry pull.");
+        goto done;
+    }
     TRY(git_reference_peel(&target, tip, GIT_OBJECT_COMMIT));
     TRY(git_transaction_new(&tx, repo));
     TRY(git_transaction_lock_ref(tx, "HEAD"));

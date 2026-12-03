@@ -172,7 +172,8 @@ struct WorkbenchView: View {
                         Menu {
                             Button("Git Repository") { gitSelection = GitSelection(project: entry.name) }
                             management(entry)
-                        } label: { Image(systemName: "ellipsis").accessibilityLabel("Manage \(entry.name)") }
+                        } label: { Image(systemName: "ellipsis") }
+                        .accessibilityLabel("Manage \(entry.name)")
                     }.buttonStyle(.borderless)
                 }
             }

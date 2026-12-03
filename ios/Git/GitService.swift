@@ -134,7 +134,9 @@ actor GitService {
         let temp = destination.deletingLastPathComponent().appendingPathComponent(".clone-" + UUID().uuidString)
         try fm.createDirectory(at: temp, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: temp) }
+        guard !fm.fileExists(atPath: destination.path) else { throw CocoaError(.fileWriteFileExists) }
         try login.connect { wg_clone(temp.path, &$0) }
+        try Task.checkCancellation()
         try coordinated(destination) { try fm.moveItem(at: temp, to: $0) }
     }
 

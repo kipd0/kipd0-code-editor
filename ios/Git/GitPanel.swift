@@ -17,6 +17,7 @@ struct GitPanel: View {
     @AppStorage("gitEmail") private var email = ""
     @State private var message = ""
     @State private var notice = ""
+    @State private var transferring = false
     @State private var operation: Task<Void, Never>?
     @State private var patch: PatchPreview?
     private let git = GitService.shared
@@ -46,7 +47,7 @@ struct GitPanel: View {
                     Section("Destination in Projects") { TextField("New project name", text: $projectName) }
                     connection
                     Button("Clone Repository") {
-                        run {
+                        run(transfer: true) {
                             let root = try await workspace.gitProjectURL(projectName)
                             try await git.clone(login, to: root)
                             try await workspace.refreshProjects()
@@ -58,7 +59,12 @@ struct GitPanel: View {
             .disabled(operation != nil)
             .safeAreaInset(edge: .bottom) {
                 if operation != nil {
-                    HStack { ProgressView(); Text("Working…"); Spacer(); Button("Cancel transfer") { operation?.cancel() } }
+                    HStack {
+                        ProgressView()
+                        Text("Working…")
+                        Spacer()
+                        if transferring { Button("Cancel transfer") { operation?.cancel() } }
+                    }
                         .padding().background(.bar)
                 } else if !notice.isEmpty {
                     Text(notice).font(.callout).textSelection(.enabled).padding().background(.bar)
@@ -174,7 +180,9 @@ struct GitPanel: View {
 
     @MainActor private func edit(_ change: GitEdit, _ success: String) {
         guard let project = selection.project else { return }
-        run {
+        let transfer: Bool
+        if case .sync = change { transfer = true } else { transfer = false }
+        run(transfer: transfer) {
             let root = try await workspace.gitProjectURL(project)
             try await git.apply(change, at: root)
             if case .commit = change { message = "" }
@@ -183,9 +191,10 @@ struct GitPanel: View {
         }
     }
 
-    @MainActor private func run(_ action: @escaping @MainActor () async throws -> Void) {
+    @MainActor private func run(transfer: Bool = false, _ action: @escaping @MainActor () async throws -> Void) {
         guard operation == nil else { return }
         notice = ""
+        transferring = transfer
         operation = Task {
             defer { operation = nil }
             do { try await action() }

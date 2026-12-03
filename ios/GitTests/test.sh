@@ -33,6 +33,11 @@ echo topic >> "$a/[file].txt"
 reject A switch main
 A stage '[file].txt'
 A commit topic
+touch "$a/.git/HEAD.lock"
+reject A switch main
+test "$(git -C "$a" branch --show-current)" = topic
+test -z "$(A status)"
+rm "$a/.git/HEAD.lock"
 A switch main
 test "$(cat "$a/[file].txt")" = 'hello 🌍'
 A origin "$remote"
@@ -64,6 +69,11 @@ before=$(git -C "$a" rev-parse HEAD)
 reject A pull "$remote"
 test "$before" = "$(git -C "$a" rev-parse HEAD)"
 test ! -e "$a/[file].txt"
+if [[ -z "${TEST_REMOTE:-}" ]]; then
+    git --git-dir=origin.git update-ref -d refs/heads/main
+    reject A pull "$remote"
+    test "$before" = "$(git -C "$a" rev-parse HEAD)"
+fi
 reject A origin 'https://user:private@example.invalid/r'
 reject A origin 'ssh://example.invalid/r'
 if [[ -n "${TEST_PASSWORD:-}" ]]; then
