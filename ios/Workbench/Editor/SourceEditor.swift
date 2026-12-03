@@ -384,8 +384,19 @@ struct SourceEditor: UIViewRepresentable {
             return true
         }
 
-        func accessory(_ view: UITextView, symbols: String) {
-            let bar = UIToolbar()
+        private var accessorySymbols: String?
+
+        func textViewShouldBeginEditing(_ view: UITextView) -> Bool {
+            updateAccessory(view)
+            return true
+        }
+
+        func updateAccessory(_ view: UITextView) {
+            let symbols = parent.symbols
+            guard accessorySymbols != symbols else { return }
+            accessorySymbols = symbols
+            let bar = UIToolbar(frame: CGRect(x: 0, y: 0, width: max(view.bounds.width, 320), height: 44))
+            bar.autoresizingMask = [.flexibleWidth]
             func item(_ title: String, _ action: @escaping () -> Void) -> UIBarButtonItem {
                 UIBarButtonItem(title: title, primaryAction: UIAction { _ in action() })
             }
@@ -418,7 +429,6 @@ struct SourceEditor: UIViewRepresentable {
             }
             items.append(UIBarButtonItem(title: "Snippets", menu: UIMenu(children: snippets)))
             bar.items = items
-            bar.sizeToFit()
             view.inputAccessoryView = bar
         }
 
@@ -525,7 +535,6 @@ struct SourceEditor: UIViewRepresentable {
     func makeUIView(context: Context) -> UITextView {
         let view: UITextView = text.utf16.count > Self.highlightLimit ? UITextView() : NumberedEditor.make()
         context.coordinator.attach(view)
-        context.coordinator.accessory(view, symbols: symbols)
         view.delegate = context.coordinator
         view.accessibilityIdentifier = primary ? "source" : "source.secondary"
         view.accessibilityLabel = primary ? "Source code" : "Split source code"
@@ -543,8 +552,12 @@ struct SourceEditor: UIViewRepresentable {
         return view
     }
     func updateUIView(_ view: UITextView, context: Context) {
-        if context.coordinator.parent.symbols != symbols { context.coordinator.accessory(view, symbols: symbols); view.reloadInputViews() }
+        let refreshAccessory = view.isFirstResponder && context.coordinator.parent.symbols != symbols
         context.coordinator.parent = self
+        if refreshAccessory {
+            context.coordinator.updateAccessory(view)
+            view.reloadInputViews()
+        }
         context.coordinator.update(view)
     }
 }
