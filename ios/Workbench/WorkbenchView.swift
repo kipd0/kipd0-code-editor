@@ -26,6 +26,7 @@ struct WorkbenchView: View {
     @Environment(\.scenePhase) private var phase
     @State private var versions: [URL] = []
     @State private var importing = false
+    @State private var gitSelection: GitSelection?
     @State private var settings = false
     @AppStorage("explorerWidth") private var explorerWidth = 260.0
     @GestureState private var resizing: CGFloat = 0
@@ -104,6 +105,7 @@ struct WorkbenchView: View {
             case .failure(let error): if (error as NSError).code != NSUserCancelledError { model.error = error.localizedDescription }
             }
         }
+        .sheet(item: $gitSelection) { GitPanel(workspace: model, selection: $0) }
         .sheet(isPresented: $settings) { Preferences() }
         .sheet(isPresented: Binding(get: { searchMode != nil }, set: { if !$0 { searchMode = nil } })) {
             searchPanel
@@ -149,6 +151,7 @@ struct WorkbenchView: View {
     private var library: some View {
         List {
             Section {
+                Button("Clone Git Repository…") { gitSelection = GitSelection(project: nil) }
                 Button("Open External Folder…") { importing = true }
                 Button { prompt(.create([], true)) } label: { Label("New Project", systemImage: "folder.badge.plus") }
             } header: { Text("Workspace").font(.largeTitle.bold()).textCase(nil).foregroundStyle(.primary) }
@@ -166,7 +169,10 @@ struct WorkbenchView: View {
                     HStack {
                         projectButton(entry.name)
                         Spacer()
-                        Menu { management(entry) } label: { Image(systemName: "ellipsis").accessibilityLabel("Manage \(entry.name)") }
+                        Menu {
+                            Button("Git Repository") { gitSelection = GitSelection(project: entry.name) }
+                            management(entry)
+                        } label: { Image(systemName: "ellipsis").accessibilityLabel("Manage \(entry.name)") }
                     }.buttonStyle(.borderless)
                 }
             }

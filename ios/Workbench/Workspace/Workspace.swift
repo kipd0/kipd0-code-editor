@@ -196,6 +196,8 @@ final class Workspace: ObservableObject {
         if let path, path.first == last, path.count > 1 { try await load(path) }
     }
 
+    func gitProjectURL(_ name: String) async throws -> URL { try await disk.localProjectURL(name) }
+
     func refreshProjects() async throws {
         projects = try await disk.entries([])
         externalNames = await disk.externalNames()

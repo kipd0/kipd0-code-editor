@@ -1,0 +1,180 @@
+import Foundation
+import Security
+
+struct GitFailure: LocalizedError {
+    var errorDescription: String?
+    init(_ message: String) { errorDescription = message }
+}
+
+struct GitEntry: Identifiable {
+    let path: String
+    let flags: Int32
+    var id: String { path }
+}
+private final class Rows { var entries: [GitEntry] = [] }
+private let collect: WGRow = { context, text, flags in
+    guard let context, let text, let path = String(validatingUTF8: text) else { return 0 }
+    Unmanaged<Rows>.fromOpaque(context).takeUnretainedValue().entries.append(GitEntry(path: path, flags: flags))
+    return 0
+}
+private final class Patch { var text = "" }
+private let appendLine: WGRow = { context, text, origin in
+    guard let context, let text else { return 0 }
+    let patch = Unmanaged<Patch>.fromOpaque(context).takeUnretainedValue()
+    if [32, 43, 45].contains(origin) { patch.text.append(Character(UnicodeScalar(UInt8(origin)))) }
+    patch.text.append(String(cString: text))
+    return 0
+}
+
+struct GitSnapshot {
+    var initialized = false
+    var changes: [GitEntry] = []
+    var branches: [GitEntry] = []
+    var origin = ""
+}
+
+struct GitLogin {
+    var url = ""
+    var user = ""
+    var password = ""
+
+    func validate() throws {
+        guard let parts = URLComponents(string: url), parts.scheme == "https",
+              let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil,
+              parts.query == nil, parts.fragment == nil, !url.contains("\\"),
+              !url.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.union(.controlCharacters).contains($0) })
+        else { throw GitFailure("Enter an HTTPS repository URL without credentials, query or fragment.") }
+    }
+
+    private var key: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "org.kipd0.Workbench.git/" + url,
+         kSecAttrAccount as String: user]
+    }
+
+    func store() throws {
+        try validate()
+        guard !password.isEmpty, !user.isEmpty else { throw GitFailure("Enter a username and password or token.") }
+        let data = Data(password.utf8)
+        var item = key
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        var status = SecItemAdd(item as CFDictionary, nil)
+        if status == errSecDuplicateItem {
+            status = SecItemUpdate(key as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        }
+        guard status == errSecSuccess else { throw GitFailure("Keychain could not save the credential.") }
+    }
+
+    func forget() throws {
+        try validate()
+        let rc = SecItemDelete(key as CFDictionary)
+        guard rc == errSecSuccess || rc == errSecItemNotFound else { throw GitFailure("Keychain could not remove the credential.") }
+    }
+
+    func connect(_ action: (inout WGConnection) -> Int32) throws {
+        try validate()
+        var secret = password
+        if secret.isEmpty && !user.isEmpty {
+            var query = key
+            query[kSecReturnData as String] = true
+            var value: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &value)
+            if status == errSecSuccess, let data = value as? Data { secret = String(decoding: data, as: UTF8.self) }
+            else if status != errSecItemNotFound { throw GitFailure("Keychain could not read the credential.") }
+        }
+        try url.withCString { endpoint in
+            try user.withCString { username in
+                try secret.withCString { token in
+                    var connection = WGConnection(url: endpoint, user: username, password: token,
+                        used: 0, rejected: 0, cancelled: { _ in Task.isCancelled ? 1 : 0 }, context: nil)
+                    try checkGit(action(&connection))
+                }
+            }
+        }
+    }
+}
+
+private func checkGit(_ result: Int32) throws {
+    if result < 0 { throw GitFailure(String(cString: wg_error())) }
+}
+
+enum GitEdit {
+    case initialize, stage(String, Bool), commit(String, String, String)
+    case branch(String, Bool), origin(String), sync(Bool, GitLogin)
+}
+
+actor GitService {
+    static let shared = GitService()
+    private init() { wg_start() }
+
+    private func coordinated<T>(_ url: URL, _ body: (URL) throws -> T) throws -> T {
+        var failure: NSError?
+        var result: Result<T, Error>?
+        NSFileCoordinator().coordinate(writingItemAt: url, options: .forMerging, error: &failure) { root in
+            result = Result { try body(root) }
+        }
+        if let failure { throw failure }
+        guard let result else { throw GitFailure("Project unavailable.") }
+        return try result.get()
+    }
+
+    private func repository<T>(_ url: URL, _ action: (OpaquePointer) throws -> T) throws -> T {
+        try coordinated(url) { root in
+            var repo: OpaquePointer?
+            try checkGit(wg_open(&repo, root.path))
+            guard let repo else { throw GitFailure("Cannot open repository.") }
+            defer { wg_close(repo) }
+            return try action(repo)
+        }
+    }
+
+    func clone(_ login: GitLogin, to destination: URL) throws {
+        let fm = FileManager.default
+        let temp = destination.deletingLastPathComponent().appendingPathComponent(".clone-" + UUID().uuidString)
+        try fm.createDirectory(at: temp, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: temp) }
+        try login.connect { wg_clone(temp.path, &$0) }
+        try coordinated(destination) { try fm.moveItem(at: temp, to: $0) }
+    }
+
+    func snapshot(_ url: URL) throws -> GitSnapshot {
+        guard FileManager.default.fileExists(atPath: url.appendingPathComponent(".git").path) else { return GitSnapshot() }
+        return try repository(url) { repo in
+            let changes = Rows(), branches = Rows(), origin = Rows()
+            try checkGit(wg_status(repo, collect, Unmanaged.passUnretained(changes).toOpaque()))
+            try checkGit(wg_branches(repo, collect, Unmanaged.passUnretained(branches).toOpaque()))
+            try checkGit(wg_origin(repo, collect, Unmanaged.passUnretained(origin).toOpaque()))
+            return GitSnapshot(initialized: true, changes: changes.entries, branches: branches.entries,
+                               origin: origin.entries.first?.path ?? "")
+        }
+    }
+
+    func diff(_ url: URL, path: String, staged: Bool) throws -> String {
+        try repository(url) { repo in
+            let patch = Patch()
+            try checkGit(wg_diff(repo, path, staged ? 1 : 0, appendLine, Unmanaged.passUnretained(patch).toOpaque()))
+            return patch.text
+        }
+    }
+
+    func apply(_ edit: GitEdit, at url: URL) throws {
+        if case .initialize = edit { return try coordinated(url) { try checkGit(wg_init($0.path)) } }
+        try repository(url) { repo in
+            switch edit {
+            case .initialize: break
+            case let .stage(path, stage): try checkGit(wg_stage(repo, path, stage ? 1 : 0))
+            case let .commit(name, email, message): try checkGit(wg_commit(repo, name, email, message))
+            case let .branch(name, create): try checkGit(wg_branch(repo, name, create ? 1 : 0))
+            case let .origin(url):
+                try GitLogin(url: url).validate()
+                try checkGit(wg_set_origin(repo, url))
+            case let .sync(push, login): try login.connect { wg_sync(repo, push ? 1 : 0, &$0) }
+            }
+        }
+    }
+
+    func credential(_ login: GitLogin, save: Bool) throws {
+        if save { try login.store() } else { try login.forget() }
+    }
+}

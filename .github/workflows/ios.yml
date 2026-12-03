@@ -16,6 +16,13 @@ jobs:
         working-directory: ios
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare pinned libgit2 for macOS, simulator and device
+        run: scripts/prepare-git.sh macosx iphonesimulator iphoneos
+      - name: Test Git against a disposable bare remote
+        run: |
+          cc -DWG_DISPOSABLE_REMOTE -I.git-build/macosx/include Git/WorkbenchGit.c GitTests/driver.c \
+            .git-build/macosx/lib/libgit2.a -lz -framework Security -framework CoreFoundation -o "$RUNNER_TEMP/git-tests"
+          GitTests/test.sh "$RUNNER_TEMP/git-tests"
       - name: Test file storage
         run: |
           xcrun swiftc Workbench/FileSystem/ProjectDisk.swift StorageTests.swift -o "$RUNNER_TEMP/storage-tests"
@@ -57,9 +64,9 @@ jobs:
       - name: Archive unsigned device app
         run: |
           set -euo pipefail
-          xcodebuild archive -project Workbench.xcodeproj -scheme Workbench -destination generic/platform=iOS -archivePath Build01.xcarchive CODE_SIGNING_ALLOWED=NO
+          xcodebuild archive -project Workbench.xcodeproj -scheme Workbench -destination generic/platform=iOS -archivePath Build03.xcarchive CODE_SIGNING_ALLOWED=NO
           mkdir Payload
-          cp -R Build01.xcarchive/Products/Applications/Workbench.app Payload/
+          cp -R Build03.xcarchive/Products/Applications/Workbench.app Payload/
           ditto -c -k --keepParent Payload ../kipd0-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:

@@ -126,6 +126,8 @@ actor ProjectDisk {
         if (try? fm.destinationOfSymbolicLink(atPath: url.path)) != nil { throw DiskError.link }
     }
 
+    func localProjectURL(_ name: String) throws -> URL { try checked([name]) }
+
     func entries(_ path: [String]) throws -> [Entry] {
         let url = try checked(path)
         if path.isEmpty { try fm.createDirectory(at: url, withIntermediateDirectories: true) }

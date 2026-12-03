@@ -5,7 +5,8 @@
 - [x] Foundation 1 accepted by owner; approved to prepare the Build 02 branch
 - [x] Build 02 — Professional Editor implementation, macOS CI and downloadable unsigned IPA
 - [x] Physical iPad acceptance of Build 02 — all 29 submitted device checks passed (owner-reported).
-- [ ] Builds 03–10 deferred
+- [ ] Build 03 — Git integration (see verification below)
+- [ ] Builds 04–10 deferred
 
 ## Implemented
 
@@ -144,3 +145,26 @@ The owner submitted all 29 physical iPad checklist results as PASS for the final
 The owner's earlier screenshot showed working lexical Rust highlighting and visible line numbers; minor cosmetic observations were the narrow EXPLORER label wrapping and possible slight gutter baseline offset. Owner subsequently reported line-number alignment test PASS. No quantitative latency, memory, exhaustive language/IME/provider matrix, or physical iPhone acceptance is claimed. Existing limitations remain: large-file plain-text fallback over 150,000 UTF-16 units, 2 MiB UTF-8 loading limit, bounded recovery/history, possible loss of newest input before recovery snapshot completion, provisional UIKit engine and lexical rather than full grammar highlighting. The device checklist is accepted at the reported level; the previous pending hardware status is superseded by this entry only for the submitted tests.
 
 Build 02 is an accepted working checkpoint. Preserve the verified [IPA](https://github.com/kipd0/kipd0-code-editor/actions/runs/47013628671/artifacts/15675974916). Next proposed step: owner authorizes merging `milestone-2-editor` into `main`, then create `milestone-3-git` from the merged main for Milestone 03. No merge, branch creation, or Milestone 03 implementation is performed by this documentation update.
+
+## Build 03 · Git integration
+
+Branch `milestone-3-git` starts at the accepted editor merge `fa1f9dc`. Its [merge CI](https://github.com/kipd0/kipd0-code-editor/actions/runs/47020134921) passed storage and timed out querying the source text view after the second relaunch. The app sources matched the accepted Build 02 revision. Commit `b83e645` scopes the query to the first matching editor in the current process and allows 30 seconds for restoration. All existing content assertions remain.
+
+The Projects library now offers Clone Git Repository and a Git Repository action under each local project's menu. Git operates on ordinary repositories with a real index, commits and refs. The Git panel works on closed projects so a checkout cannot invalidate a dirty editor buffer. Operations coordinate access to the selected directory. Clones publish from a private temporary sibling only after success. Init, status with ignore rules, per-file stage/unstage, staged and working unified diffs, author/message, local branch creation/switching, origin configuration, same-name branch push and fast-forward pull use upstream libgit2 1.9.7. Branch switching and pulling require a clean worktree. Push uses an explicit non-force refspec. The viewer limits text previews to 256 KiB and treats files over 2 MiB as binary.
+
+HTTPS credentials come from the connection form or an explicitly saved, device-only Keychain item keyed by full URL and username. The remote URL cannot contain userinfo, queries or fragments. Redirects and rewritten transfer destinations are refused. Server response text is excluded from transfer errors. Forget Saved Credential removes the local item. Revoke a token with its issuer to invalidate it there. SSH transport, external provider folders for Git, remote branch discovery, merge resolution, stash and hunk staging are deferred. Cancellation is cooperative during transfer callbacks. Interrupted network pushes can require checking the remote branch.
+
+Build prerequisites are Xcode 16+, CMake and network access to download the SHA-256-verified libgit2 source. From `ios/`, run `scripts/prepare-git.sh macosx iphonesimulator iphoneos` before the Xcode commands above. The simulator slice matches the Mac architecture. The device slice targets arm64/iOS 16. The static library uses Apple's Secure Transport and Security frameworks. License and linking exception are in `ios/Git/libgit2-COPYING.txt`. Build output stays under ignored `ios/.git-build/`.
+
+Changed files include the Xcode project, workflow, storage and workspace path accessors, workbench library, persistence test, Git C bridge, service, panel and license, preparation script, host integration driver and test script, .gitignore and this record.
+
+**Observed before CI** — Linux compiled the production C bridge against the pinned source and passed `ios/GitTests/test.sh` with two worktrees and a disposable bare remote. Checks cover Unicode content, literal bracket filenames, ignore rules, unstaged/staged diffs, unstage before and after the first commit, offline commit, branch content, dirty-switch refusal, clone, push, pull, untracked preservation, rejected non-fast-forward push, divergent pull, deletion and unsafe URL rejection. This host check uses the same Git operations and enables file transport only in its test executable.
+
+**Manual acceptance**
+
+1. In airplane mode create a local project and file, save and return to Projects. In All projects open its menu → Git Repository → Initialize Repository. Inspect Working diff, stage, inspect Staged diff, unstage, stage again, enter identity and commit. Check for a clean tree.
+2. Create a branch, switch to it, close Git, edit/save a file and return to Git. Verify switching branches is refused until you commit. Switch back after committing and reopen the editor to check the original contents.
+3. Use a disposable empty HTTPS bare remote. Set Origin URL, supply a scoped credential, push the current branch. From Projects clone the same URL under a fresh name. Commit and push an edit there. Pull into the first checkout and verify the file in Files. Test a wrong token, embedded credential URL, Keychain save/forget and a disconnected transfer. Verify the remote config and displayed errors omit the secret.
+4. Make independent commits on both copies and push one. Confirm the other push and pull refuse divergence and preserve files. Test a dirty and an untracked file during pull. Repeat the Build 02 persistence, external-folder and large-file checks after installing the signed IPA.
+
+Device acceptance of this revision is pending. Stop at Build 03.

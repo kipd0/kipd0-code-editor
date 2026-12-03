@@ -5,6 +5,12 @@
 	};
 	objectVersion = 56;
 	objects = {
+		000000000000000000000102 = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "Git/WorkbenchGit.c"; sourceTree = SOURCE_ROOT; };
+		000000000000000000000112 = { isa = PBXBuildFile; fileRef = 000000000000000000000102; };
+		000000000000000000000101 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Git/GitPanel.swift"; sourceTree = SOURCE_ROOT; };
+		000000000000000000000111 = { isa = PBXBuildFile; fileRef = 000000000000000000000101; };
+		000000000000000000000100 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Git/GitService.swift"; sourceTree = SOURCE_ROOT; };
+		000000000000000000000110 = { isa = PBXBuildFile; fileRef = 000000000000000000000100; };
 		000000000000000000000001 = {
 			isa = "PBXFileReference";
 			lastKnownFileType = "sourcecode.swift";
@@ -45,7 +51,7 @@
 			isa = "PBXGroup";
 			sourceTree = "<group>";
 			path = "Workbench";
-			children = ("000000000000000000000001", "000000000000000000000002", "000000000000000000000003", "000000000000000000000004", "000000000000000000000005", "000000000000000000000006", );
+			children = ("000000000000000000000001", "000000000000000000000102", "000000000000000000000101", "000000000000000000000100", "000000000000000000000002", "000000000000000000000003", "000000000000000000000004", "000000000000000000000005", "000000000000000000000006", );
 		};
 		000000000000000000000008 = {
 			isa = "PBXBuildFile";
@@ -73,7 +79,7 @@
 		};
 		00000000000000000000000E = {
 			isa = "PBXSourcesBuildPhase";
-			files = ("000000000000000000000008", "000000000000000000000009", "00000000000000000000000A", "00000000000000000000000B", "00000000000000000000000C", "00000000000000000000000D", );
+			files = ("000000000000000000000008", "000000000000000000000112", "000000000000000000000111", "000000000000000000000110", "000000000000000000000009", "00000000000000000000000A", "00000000000000000000000B", "00000000000000000000000C", "00000000000000000000000D", );
 			buildActionMask = 2147483647;
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -91,6 +97,10 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				TARGETED_DEVICE_FAMILY = "1,2";
 				INFOPLIST_FILE = "Info.plist";
+                SWIFT_OBJC_BRIDGING_HEADER = "Git/WorkbenchGit.h";
+                HEADER_SEARCH_PATHS = "$(SRCROOT)/.git-build/$(PLATFORM_NAME)/include";
+                LIBRARY_SEARCH_PATHS = "$(SRCROOT)/.git-build/$(PLATFORM_NAME)/lib";
+                OTHER_LDFLAGS = ("-lgit2", "-lz", "-framework", "Security", "-framework", "CoreFoundation", );
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				ENABLE_TESTABILITY = "YES";
 			};
@@ -103,6 +113,10 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				TARGETED_DEVICE_FAMILY = "1,2";
 				INFOPLIST_FILE = "Info.plist";
+                SWIFT_OBJC_BRIDGING_HEADER = "Git/WorkbenchGit.h";
+                HEADER_SEARCH_PATHS = "$(SRCROOT)/.git-build/$(PLATFORM_NAME)/include";
+                LIBRARY_SEARCH_PATHS = "$(SRCROOT)/.git-build/$(PLATFORM_NAME)/lib";
+                OTHER_LDFLAGS = ("-lgit2", "-lz", "-framework", "Security", "-framework", "CoreFoundation", );
 			};
 		};
 		000000000000000000000012 = {
