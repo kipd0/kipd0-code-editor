@@ -27,6 +27,6 @@ for sdk in "${@:-macosx}"; do
         -DUSE_GSSAPI=OFF -DUSE_ICONV=OFF -DREGEX_BACKEND=builtin
     cmake --build "$root/build-$sdk" --parallel 4 --target install
     if [[ "$sdk" == iphonesimulator ]]; then
-        xcrun lipo -verify_arch arm64 x86_64 "$root/$sdk/lib/libgit2.a"
+        xcrun lipo "$root/$sdk/lib/libgit2.a" -verify_arch arm64 x86_64
     fi
 done
