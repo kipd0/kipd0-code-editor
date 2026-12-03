@@ -31,6 +31,13 @@ struct StorageTests {
         try FileManager.default.createSymbolicLink(at: projectURL.appendingPathComponent("alias"), withDestinationURL: temporary)
         try await expectFailure { try await disk.create(project + ["alias", "escape"], folder: false) }
         try Data([0xff, 0]).write(to: projectURL.appendingPathComponent("binary"))
+        guard try await disk.transferBytes(project + ["binary"], limit: 2) == Data([0xff, 0]) else {
+            throw Failed(message: "Binary upload source changed")
+        }
+        for parts in [["alias", "outside"], ["..", "outside"], ["Sources"], [".git", "config"]] {
+            try await expectFailure { _ = try await disk.transferBytes(project + parts, limit: 8) }
+        }
+        try await expectFailure { _ = try await disk.transferBytes(project + ["binary"], limit: 1) }
         try await expectFailure { _ = try await disk.read(project + ["binary"]) }
         guard try await disk.fileCommand("cat Sources/main.swift", project: project[0]) == content,
               try await disk.fileCommand("ls Sources", project: project[0]) == "main.swift"

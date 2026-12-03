@@ -44,7 +44,11 @@ struct ServerManager: View {
     @State private var deleting: Server?
     @State private var error = ""
     @Environment(\.dismiss) private var dismiss
-    init(project: String) {
+    let project: String
+    let workspace: Workspace
+    init(project: String, workspace: Workspace) {
+        self.project = project
+        self.workspace = workspace
         _saved = AppStorage(wrappedValue: Data(), "servers.v1." + project)
     }
     var body: some View {
@@ -52,7 +56,7 @@ struct ServerManager: View {
             List {
                 if !error.isEmpty { Text(error).foregroundStyle(.red) }
                 ForEach(servers) { server in
-                    NavigationLink { ServerDetail(server: server) } label: {
+                    NavigationLink { ServerDetail(server: server, workspace: workspace, project: project) } label: {
                         VStack(alignment: .leading) {
                             Text(server.label)
                             Text("\(server.user)@\(server.host) · \(server.port)").font(.caption)
@@ -118,16 +122,7 @@ private func importBytes(_ url: URL, limit: Int) async throws -> Data {
         var result: Result<Data, Error>?
         NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &failure) { location in
             result = Result {
-                let info = try location.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-                guard info.isRegularFile == true, info.isSymbolicLink != true else { throw GitFailure("Select a regular file.") }
-                let file = try FileHandle(forReadingFrom: location)
-                defer { try? file.close() }
-                var data = Data()
-                while let chunk = try file.read(upToCount: 65536), !chunk.isEmpty {
-                    guard data.count + chunk.count <= limit else { throw GitFailure("File exceeds the size limit.") }
-                    data.append(chunk)
-                }
-                return data
+                try ProjectDisk.readTransferFile(location, limit: limit)
             }
         }
         if let failure { throw failure }
@@ -136,8 +131,71 @@ private func importBytes(_ url: URL, limit: Int) async throws -> Data {
     }.value
 }
 
+private enum SourcePicker: String, Identifiable {
+    case files, key, project
+    var id: String { rawValue }
+}
+
+private struct FilesPicker: UIViewControllerRepresentable {
+    let picked: (URL?) -> Void
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let picked: (URL?) -> Void
+        init(_ picked: @escaping (URL?) -> Void) { self.picked = picked }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { picked(urls.first) }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { picked(nil) }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator(picked) }
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: false)
+        picker.delegate = context.coordinator
+        return picker
+    }
+    func updateUIViewController(_ picker: UIDocumentPickerViewController, context: Context) {}
+}
+
+private struct ProjectSourceBrowser: View {
+    let workspace: Workspace
+    let project: String
+    let picked: ([String]) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var folder: [String] = []
+    @State private var entries: [Entry] = []
+    @State private var error = ""
+    var body: some View {
+        NavigationStack {
+            List {
+                if !error.isEmpty { Text(error).foregroundStyle(.red) }
+                if !folder.isEmpty { Button("Up One Folder") { entries = []; folder.removeLast() } }
+                ForEach(entries) { item in
+                    Button {
+                        if item.folder { entries = []; folder.append(item.name) }
+                        else { picked(item.path) }
+                    } label: { Label(item.name, systemImage: item.folder ? "folder" : "doc") }
+                }
+            }.navigationTitle(folder.last ?? "Project Files")
+            .toolbar { Button("Cancel") { dismiss() } }
+            .task(id: folder) {
+                do {
+                    let items = try await workspace.uploadEntries([project] + folder)
+                    try Task.checkCancellation()
+                    entries = items
+                    error = ""
+                } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+            }
+        }
+    }
+}
+
+private struct PendingUpload {
+    let data: Data
+    let destination: [String]
+}
+
 private struct ServerDetail: View {
     let server: Server
+    let workspace: Workspace
+    let project: String
     @State private var secret = ""
     @State private var status = ""
     @State private var job: Task<Void, Never>?
@@ -147,12 +205,11 @@ private struct ServerDetail: View {
     @State private var listed = false
     @State private var command = ""
     @State private var output = ""
-    @State private var importing = false
-    @State private var importingKey = false
+    @State private var picker: SourcePicker?
     @State private var exporting = false
     @State private var exportFile: ExportFile?
     @State private var filename = ""
-    @State private var uploadURL: URL?
+    @State private var pending: PendingUpload?
     @State private var sessions: [RemoteTerminal] = []
     @State private var presented: RemoteTerminal?
     @State private var sequence = 0
@@ -195,23 +252,30 @@ private struct ServerDetail: View {
                 catch { status = error.localizedDescription }
             }, secondaryButton: .cancel())
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
-            do {
-                let url = try result.get()
-                if importingKey {
-                    start {
-                        let bytes = try await importBytes(url, limit: 65536)
-                        guard let key = String(data: bytes, encoding: .utf8), key.contains("PRIVATE KEY-----") else { throw GitFailure("Select an OpenSSH or PEM private key.") }
-                        secret = key
-                        status = "Private key loaded for this screen."
+        .sheet(item: $picker) { kind in
+            if kind == .project {
+                ProjectSourceBrowser(workspace: workspace, project: project) { selected in
+                    picker = nil
+                    guard let name = selected.last else { return }
+                    prepareUpload(name) { try await workspace.uploadBytes(selected) }
+                }
+            } else {
+                FilesPicker { url in
+                    picker = nil
+                    guard let url else { return }
+                    if kind == .key {
+                        start {
+                            let bytes = try await importBytes(url, limit: 65536)
+                            guard let key = String(data: bytes, encoding: .utf8), key.contains("PRIVATE KEY-----") else { throw GitFailure("Select an OpenSSH or PEM private key.") }
+                            secret = key
+                            status = "Private key loaded for this screen."
+                        }
+                    } else {
+                        prepareUpload(url.lastPathComponent) { try await importBytes(url, limit: Int(WS_MAX_FILE)) }
                     }
-                } else { uploadURL = url }
-            } catch { status = error.localizedDescription }
+                }
+            }
         }
-        .confirmationDialog("Upload a new file?", isPresented: Binding(get: { uploadURL != nil }, set: { if !$0 { uploadURL = nil } }), presenting: uploadURL) { url in
-            Button("Upload " + url.lastPathComponent) { upload(url) }
-            Button("Cancel", role: .cancel) {}
-        } message: { url in Text("Destination: " + ([server.root] + path + [url.lastPathComponent]).joined(separator: "/")) }
         .fileExporter(isPresented: $exporting, document: exportFile, contentType: .data, defaultFilename: filename) { result in
             if case .failure(let error) = result { status = error.localizedDescription }
             exportFile = nil
@@ -222,7 +286,7 @@ private struct ServerDetail: View {
     private var login: some View {
         Section("\(server.user)@\(server.host):\(server.port)") {
             if server.keyAuth {
-                Button("Import Private Key…") { importingKey = true; importing = true }
+                Button("Import Private Key…") { picker = .key }
             } else {
                 SecureField("Password (blank uses saved login)", text: $secret)
                     .textContentType(.password).autocorrectionDisabled().textInputAutocapitalization(.never)
@@ -242,7 +306,14 @@ private struct ServerDetail: View {
             Button(listed ? "Refresh Listing" : "Browse Remote Files") { browse(path) }
             if !path.isEmpty { Button("Up One Folder") { browse(Array(path.dropLast())) } }
             if listed {
-                Button("Upload New File from Files…") { importingKey = false; importing = true }
+                if let pending {
+                    Text("New remote file: " + ([server.root] + pending.destination).joined(separator: "/"))
+                    Button("Confirm Upload (\(pending.data.count) bytes)") { upload(pending) }
+                    Button("Cancel Upload", role: .cancel) { self.pending = nil }
+                } else {
+                    Button("Upload from Files…") { picker = .files }
+                    Button("Upload from Project…") { picker = .project }
+                }
                 ForEach(entries) { item in
                     Button { if item.directory { browse(path + [item.name]) } else { download(item.name) } }
                     label: { Label(item.name, systemImage: item.directory ? "folder" : "square.and.arrow.down") }
@@ -266,6 +337,7 @@ private struct ServerDetail: View {
         secret = ""
     }
     private func browse(_ target: [String]) {
+        pending = nil
         start {
             let result = try await SSHJob().run(server, secret: secret) { client in
                 let buffers = SSHBuffers()
@@ -278,10 +350,20 @@ private struct ServerDetail: View {
             status = "\(result.count) entries."
         }
     }
-    private func upload(_ url: URL) {
-        let destination = path + [url.lastPathComponent]
+    private func prepareUpload(_ name: String, read: @escaping () async throws -> Data) {
+        let destination = path + [name]
         start {
-            let data = try await importBytes(url, limit: Int(WS_MAX_FILE))
+            let bytes = try await read()
+            try Task.checkCancellation()
+            pending = PendingUpload(data: bytes, destination: destination)
+            status = "Review the destination in SFTP and confirm the upload."
+        }
+    }
+
+    private func upload(_ file: PendingUpload) {
+        pending = nil
+        let data = file.data, destination = file.destination
+        start {
             try Task.checkCancellation()
             try await SSHJob().run(server, secret: secret) { c in
                 try SSHBuffers().files(c, server: server, path: destination, op: Int32(WS_PUT), upload: data)

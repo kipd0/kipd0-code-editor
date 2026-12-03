@@ -111,7 +111,7 @@ struct WorkbenchView: View {
             }
         }
         .sheet(item: $gitSelection) { GitPanel(workspace: model, selection: $0) }
-        .sheet(isPresented: $servers) { if let project = model.project { ServerManager(project: project) } }
+        .sheet(isPresented: $servers) { if let project = model.project { ServerManager(project: project, workspace: model) } }
         .sheet(isPresented: $console) { if let project = model.project { LocalConsole(workspace: model, project: project) } }
         .sheet(isPresented: $settings) { Preferences() }
         .sheet(isPresented: Binding(get: { searchMode != nil }, set: { if !$0 { searchMode = nil } })) {

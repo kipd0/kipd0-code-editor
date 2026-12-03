@@ -196,6 +196,16 @@ final class Workspace: ObservableObject {
         if let path, path.first == last, path.count > 1 { try await load(path) }
     }
 
+    func uploadEntries(_ path: [String]) async throws -> [Entry] {
+        guard let project, path.first == project else { throw DiskError.name }
+        return try await disk.entries(path)
+    }
+
+    func uploadBytes(_ path: [String]) async throws -> Data {
+        guard let project, path.first == project else { throw DiskError.name }
+        return try await disk.transferBytes(path, limit: Int(WS_MAX_FILE))
+    }
+
     func localCommand(_ command: String, project name: String) async throws -> String {
         guard project == name else { throw GitFailure("Project closed.") }
         switch command {
