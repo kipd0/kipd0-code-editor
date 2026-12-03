@@ -76,8 +76,8 @@ final class PersistenceTests: XCTestCase {
             app.buttons["Projects"].firstMatch.tap()
         }
         let project = "Git-" + UUID().uuidString.prefix(8)
-        func tap(_ label: String) {
-            let control = app.buttons[label].firstMatch
+        func tap(_ label: String, in buttons: XCUIElementQuery? = nil) {
+            let control = (buttons ?? app.buttons)[label].firstMatch
             let ready = NSPredicate(format: "exists == true AND hittable == true AND enabled == true")
             XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: control)],
                                           timeout: 20), .completed, label)
@@ -105,11 +105,17 @@ final class PersistenceTests: XCTestCase {
         tap("Working diff")
         let patch = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "+offline Git test")).firstMatch
         XCTAssertTrue(patch.waitForExistence(timeout: 15))
-        tap("Done")
+        func closePreview() {
+            let bar = app.navigationBars["notes.txt"]
+            tap("Done", in: bar.buttons)
+            let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: bar)
+            XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 10), .completed)
+        }
+        closePreview()
         tap("Stage")
         tap("Staged diff")
         XCTAssertTrue(patch.waitForExistence(timeout: 15))
-        tap("Done")
+        closePreview()
         tap("Unstage")
         XCTAssertTrue(app.buttons["Working diff"].firstMatch.waitForExistence(timeout: 15))
     }
