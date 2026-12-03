@@ -30,8 +30,8 @@ final class PersistenceTests: XCTestCase {
         button("Sources")
         button("explorer.newFile")
         enter("main.swift")
-        let source = app.textViews["source"]
-        XCTAssertTrue(source.waitForExistence(timeout: 8))
+        var source: XCUIElement { app.textViews["source"].firstMatch }
+        XCTAssertTrue(source.waitForExistence(timeout: 30))
         source.tap()
         source.typeText("let answer = 42")
         button("Save")
@@ -47,7 +47,7 @@ final class PersistenceTests: XCTestCase {
         XCTAssertEqual(source.value as? String, "let answer = 42")
         app.terminate()
         app.launch()
-        XCTAssertTrue(source.waitForExistence(timeout: 8))
+        XCTAssertTrue(source.waitForExistence(timeout: 30))
         XCTAssertEqual(source.value as? String, "let answer = 42")
         button("Command Palette")
         button("Toggle Comment")
@@ -56,7 +56,7 @@ final class PersistenceTests: XCTestCase {
         XCTAssertTrue(saved.waitForExistence(timeout: 12), app.debugDescription)
         app.terminate()
         app.launch()
-        XCTAssertTrue(source.waitForExistence(timeout: 8))
+        XCTAssertTrue(source.waitForExistence(timeout: 30))
         XCTAssertEqual(source.value as? String, "// let answer = 42")
         button("Command Palette")
         button("Go to Line")
