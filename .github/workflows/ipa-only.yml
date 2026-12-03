@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - milestone-3-git
+      - milestone-4-connections
     paths:
       - 'ios/**'
       - '.github/workflows/ipa-only.yml'
@@ -20,12 +21,19 @@ jobs:
       - uses: actions/checkout@v4
       - name: Prepare pinned libgit2 for physical devices
         run: scripts/prepare-git.sh iphoneos
+      - name: Prepare pinned SSH transport for the device
+        run: scripts/prepare-ssh.sh iphoneos
       - name: Archive unsigned device app
         run: |
           set -euo pipefail
           xcodebuild archive -project Workbench.xcodeproj -scheme Workbench -destination generic/platform=iOS -archivePath Device.xcarchive CODE_SIGNING_ALLOWED=NO
           mkdir Payload
           cp -R Device.xcarchive/Products/Applications/Workbench.app Payload/
+          # A strong dependency on the Swift WebKit overlay caused a dyld launch abort.
+          if otool -l Payload/Workbench.app/Workbench | awk '/cmd LC_/ { cmd=$2 } /name .*libswiftWebKit[.]dylib/ && cmd=="LC_LOAD_DYLIB" { strong=1 } END { exit !strong }'; then
+            echo "::error::Device binary requires the optional Swift WebKit overlay"
+            exit 1
+          fi
           ditto -c -k --keepParent Payload ../kipd0-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:

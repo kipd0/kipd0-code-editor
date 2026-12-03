@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct Preferences: View {
+    @ObservedObject var workspace: Workspace
     @AppStorage("codingSymbols") var symbols = "{ ( [ : ="
     @AppStorage("appearance") var appearance = "System"
     @AppStorage("fontSize") var size = 15.0
@@ -9,6 +10,9 @@ struct Preferences: View {
     var body: some View {
         NavigationStack {
             Form {
+                Toggle("Autosave", isOn: $workspace.autosaveEnabled)
+                Stepper("Autosave delay · \(workspace.autosaveDelay) s", value: $workspace.autosaveDelay, in: 1...30)
+                    .disabled(!workspace.autosaveEnabled)
                 Picker("Appearance", selection: $appearance) {
                     ForEach(["System", "Light", "Dark"], id: \.self) { Text($0) }
                 }

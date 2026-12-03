@@ -1,10 +1,13 @@
 import Foundation
+import Darwin
 import CryptoKit
 
 enum DiskError: String, LocalizedError {
     case name = "Use a single name without slashes, leading dots, or surrounding spaces."
     case link = "Symbolic links are unavailable in this workspace."
     case format = "Open a UTF-8 text file of 2 MiB or less."
+    case upload = "Choose a regular file within the transfer size limit."
+    case command = "Unsupported command or missing argument. Type help."
     case tabs = "Close a tab before opening another (20-tab limit)."
     case conflict = "The file changed on disk. Your edits are still open. Copy them before reloading."
     var errorDescription: String? { rawValue }
@@ -126,6 +129,15 @@ actor ProjectDisk {
         if (try? fm.destinationOfSymbolicLink(atPath: url.path)) != nil { throw DiskError.link }
     }
 
+    func fileCommand(_ command: String, project name: String) throws -> String {
+        let parts = command.split(separator: " ", maxSplits: 1)
+        guard let verb = parts.first, verb == "ls" || (verb == "cat" && parts.count == 2)
+        else { throw DiskError.command }
+        let path = [name] + (parts.count == 2 ? parts[1].components(separatedBy: "/") : [])
+        if verb == "ls" { return try entries(path).map { $0.name + ($0.folder ? "/" : "") }.joined(separator: "\n") }
+        return String(try read(path).prefix(65536))
+    }
+
     func localProjectURL(_ name: String) throws -> URL { try checked([name]) }
 
     func entries(_ path: [String]) throws -> [Entry] {
@@ -198,6 +210,37 @@ actor ProjectDisk {
         let data = try handle.read(upToCount: Self.limit + 1) ?? Data()
         guard data.count <= Self.limit, !data.contains(0) else { throw DiskError.format }
         return data
+    }
+
+    static func readTransferFile(_ url: URL, limit: Int) throws -> Data {
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { throw DiskError.upload }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_size <= Int64(limit) else { throw DiskError.upload }
+        var bytes = Data()
+        while let chunk = try handle.read(upToCount: 65536), !chunk.isEmpty {
+            guard bytes.count + chunk.count <= limit else { throw DiskError.upload }
+            bytes.append(chunk)
+        }
+        return bytes
+    }
+
+    func transferBytes(_ path: [String], limit: Int) throws -> Data {
+        guard path.count > 1 else { throw DiskError.upload }
+        var error: NSError?
+        var result: Result<Data, Error>?
+        NSFileCoordinator().coordinate(readingItemAt: try checked(path), options: [], error: &error) { url in
+            result = Result {
+                _ = try checked(path)
+                return try Self.readTransferFile(url, limit: limit)
+            }
+        }
+        if let error { throw error }
+        guard let result else { throw DiskError.upload }
+        return try result.get()
     }
 
     func read(_ path: [String]) throws -> String {

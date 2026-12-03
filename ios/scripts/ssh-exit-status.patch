@@ -1,0 +1,11 @@
+--- a/src/channel.c
++++ b/src/channel.c
+@@ -166,6 +166,8 @@
+                            "Unable to allocate space for channel data");
+             return NULL;
+         }
++        /* RFC 4254 permits close without exit-status. Preserve that distinction. */
++        session->open_channel->exit_status = -1;
+         session->open_channel->channel_type_len = channel_type_len;
+         session->open_channel->channel_type =
+             LIBSSH2_ALLOC(session, channel_type_len);

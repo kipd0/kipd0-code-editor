@@ -1,0 +1,23 @@
+#ifndef WORKBENCH_SSH_H
+#define WORKBENCH_SSH_H
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct WSClient WSClient;
+// One serial worker owns each client. Only ws_cancel may run concurrently.
+WSClient *ws_new(void);
+void ws_cancel(WSClient *);
+void ws_free(WSClient *);
+const char *ws_connect(WSClient *, const char *host, int port, uint8_t fingerprint[32]);
+const char *ws_auth(WSClient *, const uint8_t pin[32], const char *user,
+                    const char *password_or_key, int key_auth);
+typedef void (*WSOutput)(void *, const uint8_t *, size_t, int stream);
+typedef size_t (*WSInput)(void *, uint8_t *, size_t, int *cols, int *rows);
+const char *ws_command(WSClient *, const char *command, int pty, int *status,
+                       WSOutput, WSInput, void *);
+const char *ws_command_wake(WSClient *, const char *, int, int *, WSOutput, WSInput, void *, int wake_fd);
+typedef int (*WSEntry)(void *, const char *, int directory);
+enum { WS_LIST, WS_GET, WS_PUT, WS_MAX_FILE = 8 * 1024 * 1024 };
+const char *ws_files(WSClient *, const char *root, const char *relative, int op,
+                     const uint8_t *upload, size_t length, WSEntry, WSOutput, void *);
+#endif

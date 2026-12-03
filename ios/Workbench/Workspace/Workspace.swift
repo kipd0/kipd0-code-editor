@@ -49,11 +49,28 @@ final class Workspace: ObservableObject {
         }
     }
 
+    @Published var autosaveEnabled = UserDefaults.standard.object(forKey: "autosaveEnabled") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(autosaveEnabled, forKey: "autosaveEnabled")
+            rescheduleAutosaves()
+        }
+    }
+    @Published var autosaveDelay = min(30, max(1, UserDefaults.standard.object(forKey: "autosaveDelay") as? Int ?? 2)) {
+        didSet {
+            UserDefaults.standard.set(autosaveDelay, forKey: "autosaveDelay")
+            rescheduleAutosaves()
+        }
+    }
+    private func rescheduleAutosaves() {
+        for path in tabs where buffers[path]?.dirty == true { changed(path) }
+    }
     private func changed(_ path: [String]) {
         scheduleJournal(path)
         autosaves[path]?.cancel()
+        guard autosaveEnabled else { autosaves[path] = nil; return }
+        let delay = UInt64(autosaveDelay) * 1_000_000_000
         autosaves[path] = Task {
-            do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
+            do { try await Task.sleep(nanoseconds: delay) } catch { return }
             autosaves[path] = nil
             do { try await saveBuffer(path) } catch { self.error = error.localizedDescription }
         }
@@ -127,7 +144,8 @@ final class Workspace: ObservableObject {
     }
     private func persistTabs() { UserDefaults.standard.set(tabs, forKey: "editorTabs") }
     func closeTab(_ path: [String]) async throws {
-        try await save()
+        autosaves.removeValue(forKey: path)?.cancel()
+        journals.removeValue(forKey: path)?.cancel()
         buffers.removeValue(forKey: path)
         tabs.removeAll { $0 == path }
         if secondary == path { secondary = nil }
@@ -194,6 +212,35 @@ final class Workspace: ObservableObject {
             do { try await load(tab) } catch { self.error = error.localizedDescription }
         }
         if let path, path.first == last, path.count > 1 { try await load(path) }
+    }
+
+    func uploadEntries(_ path: [String]) async throws -> [Entry] {
+        guard let project, path.first == project else { throw DiskError.name }
+        return try await disk.entries(path)
+    }
+
+    func uploadBytes(_ path: [String]) async throws -> Data {
+        guard let project, path.first == project else { throw DiskError.name }
+        return try await disk.transferBytes(path, limit: Int(WS_MAX_FILE))
+    }
+
+    func localCommand(_ command: String, project name: String) async throws -> String {
+        guard project == name else { throw GitFailure("Project closed.") }
+        switch command {
+        case "help": return "pwd · ls [folder] · cat <file> · git status · clear\nPaths are relative to the project. Spaces in names are literal."
+        case "pwd": return "/" + (externalNames[name] ?? name)
+        case "git status":
+            guard externalNames[name] == nil else { throw GitFailure("Git requires a local project.") }
+            let snapshot = try await GitService.shared.snapshot(try await gitProjectURL(name))
+            guard snapshot.initialized else { return "No Git repository." }
+            if snapshot.changes.isEmpty { return "Clean working tree." }
+            return snapshot.changes.map { entry in
+                let flags = [(1, "staged"), (2, "working"), (4, "conflict")]
+                return flags.filter { Int(entry.flags) & $0.0 != 0 }.map { $0.1 }.joined(separator: "+") + "  " + entry.path
+            }.joined(separator: "\n")
+        default:
+            return try await disk.fileCommand(command, project: name)
+        }
     }
 
     func gitProjectURL(_ name: String) async throws -> URL { try await disk.localProjectURL(name) }
@@ -279,7 +326,7 @@ final class Workspace: ObservableObject {
         for path in tabs { try await saveBuffer(path) }
     }
 
-    private func saveBuffer(_ path: [String]) async throws {
+    func saveBuffer(_ path: [String]) async throws {
         while let write = writes[path] { try await write.value }
         guard let buffer = buffers[path], buffer.dirty else { return }
         let write = Task { @MainActor in

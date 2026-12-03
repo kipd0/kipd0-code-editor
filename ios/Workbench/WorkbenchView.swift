@@ -27,6 +27,8 @@ struct WorkbenchView: View {
     @State private var versions: [URL] = []
     @State private var importing = false
     @State private var gitSelection: GitSelection?
+    @State private var servers = false
+    @State private var console = false
     @State private var settings = false
     @AppStorage("explorerWidth") private var explorerWidth = 260.0
     @GestureState private var resizing: CGFloat = 0
@@ -39,6 +41,30 @@ struct WorkbenchView: View {
     @State private var deletion: Entry?
     @State private var discarding = false
     @State private var closing = false
+    @State private var pendingLeave: (@MainActor () async throws -> Void)?
+    @State private var leavePaths: [[String]] = []
+
+    private func leaving(_ paths: [[String]], _ action: @escaping @MainActor () async throws -> Void) {
+        let dirty = paths.filter { model.buffers[$0]?.dirty == true }
+        if !model.autosaveEnabled && !dirty.isEmpty {
+            leavePaths = dirty
+            pendingLeave = action
+        } else {
+            model.run {
+                for path in dirty { try await model.saveBuffer(path) }
+                try await action()
+            }
+        }
+    }
+    private func switchFile(to path: [String], _ action: @escaping @MainActor () async throws -> Void) {
+        leaving(model.file.flatMap { $0 == path ? nil : [$0] } ?? [], action)
+    }
+    private func setSplit(_ path: [String]?) {
+        leaving(model.secondary.flatMap { $0 == path ? nil : [$0] } ?? []) { model.secondary = path }
+    }
+    private func closeTab(_ path: [String]) {
+        leaving([path]) { try await model.closeTab(path) }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -53,13 +79,15 @@ struct WorkbenchView: View {
                 Spacer()
                 if model.busy { ProgressView() }
                 if model.project != nil {
-                    Button("Projects") { model.run { try await model.save(); try await model.close(); selection = nil } }
+                    Button("Projects") { leaving(model.tabs) { try await model.close(); selection = nil } }
                     Button { beginSearch("Command Palette") } label: {
                         Image(systemName: "command").frame(minWidth: 32, minHeight: 44)
                     }
                     .accessibilityLabel("Command Palette")
                     .keyboardShortcut("p", modifiers: [.command, .shift])
                     Menu {
+                        Button("Servers & Terminal") { servers = true }
+                        Button("Local Commands") { console = true }
                         Button("Quick Open") { beginSearch("Quick Open") }.keyboardShortcut("p")
                         Button("Project Search") { beginSearch("Project Search") }.keyboardShortcut("f", modifiers: [.command, .shift])
                         Button("Toggle Explorer") {
@@ -107,7 +135,9 @@ struct WorkbenchView: View {
             }
         }
         .sheet(item: $gitSelection) { GitPanel(workspace: model, selection: $0) }
-        .sheet(isPresented: $settings) { Preferences() }
+        .sheet(isPresented: $servers) { if let project = model.project { ServerManager(project: project, workspace: model) } }
+        .sheet(isPresented: $console) { if let project = model.project { LocalConsole(workspace: model, project: project) } }
+        .sheet(isPresented: $settings) { Preferences(workspace: model) }
         .sheet(isPresented: Binding(get: { searchMode != nil }, set: { if !$0 { searchMode = nil } })) {
             searchPanel
         }
@@ -116,8 +146,12 @@ struct WorkbenchView: View {
             Button("Cancel", role: .cancel) {}
             Button("Apply") {
                 let value = name
-                model.run {
-                    try await model.save()
+                let affected: [[String]]
+                switch action {
+                case let .rename(path): affected = model.tabs.filter { $0.starts(with: path) }
+                case let .create(_, folder): affected = folder ? [] : model.file.map { [$0] } ?? []
+                }
+                leaving(affected) {
                     switch action {
                     case let .create(parent, folder):
                         try await model.create(parent: parent, name: value, folder: folder)
@@ -128,7 +162,7 @@ struct WorkbenchView: View {
             }
         }
         .alert("Delete permanently?", isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }), presenting: deletion) { entry in
-            Button("Delete", role: .destructive) { model.run { try await model.save(); try await model.change(entry.path, newName: nil); selection = nil } }
+            Button("Delete", role: .destructive) { leaving(model.tabs.filter { $0.starts(with: entry.path) }) { try await model.change(entry.path, newName: nil); selection = nil } }
             Button("Cancel", role: .cancel) {}
         } message: { Text($0.folder ? "Delete \($0.name) and all its contents?" : "Delete \($0.name)?") }
         .alert("Reload from disk?", isPresented: $discarding) {
@@ -139,9 +173,27 @@ struct WorkbenchView: View {
             Button("Discard Edits", role: .destructive) { model.run { try await model.close(); selection = nil } }
             Button("Cancel", role: .cancel) {}
         } message: { Text("Unsaved edits in all open tabs will be lost. Copy any edits you want to keep first.") }
+        .alert("Unsaved changes", isPresented: Binding(get: { pendingLeave != nil }, set: { if !$0 { pendingLeave = nil } })) {
+            Button("Save") { resolveLeave(discard: false) }
+            Button("Discard Changes", role: .destructive) { resolveLeave(discard: true) }
+            Button("Cancel", role: .cancel) { pendingLeave = nil }
+        } message: { Text(leavePaths.compactMap(\.last).joined(separator: ", ")) }
         .alert("Workspace error", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button("OK") {}
         } message: { Text(model.error ?? "") }
+    }
+
+    private func resolveLeave(discard: Bool) {
+        guard let action = pendingLeave else { return }
+        let paths = leavePaths
+        pendingLeave = nil
+        model.run {
+            for path in paths {
+                if discard { try await model.reload(path) }
+                else { try await model.saveBuffer(path) }
+            }
+            try await action()
+        }
     }
 
     private func prompt(_ action: Naming) {
@@ -241,10 +293,14 @@ struct WorkbenchView: View {
                 LazyVStack(spacing: 0) {
                     ForEach(visible([project])) { entry in
                         Button {
-                            model.run {
-                                if entry.folder { try await model.expand(entry.path) }
-                                else { try await model.save(); try await model.load(entry.path); compactExplorer = false }
-                                selection = entry
+                            if entry.folder {
+                                model.run { try await model.expand(entry.path); selection = entry }
+                            } else {
+                                switchFile(to: entry.path) {
+                                    try await model.load(entry.path)
+                                    selection = entry
+                                    compactExplorer = false
+                                }
                             }
                         } label: {
                             HStack {
@@ -315,8 +371,7 @@ struct WorkbenchView: View {
                     List(hits) { hit in
                         Button {
                             searchMode = nil
-                            model.run {
-                                try await model.save()
+                            switchFile(to: hit.path) {
                                 try await model.load(hit.path)
                                 if let line = hit.line {
                                     let ns = model.text as NSString
@@ -408,7 +463,7 @@ struct WorkbenchView: View {
                 HStack {
                     Text(path.dropFirst().joined(separator: "/")).font(.caption.monospaced()).lineLimit(1)
                     Spacer()
-                    Button { model.secondary = nil } label: { Image(systemName: "xmark") }.accessibilityLabel("Close split")
+                    Button { setSplit(nil) } label: { Image(systemName: "xmark") }.accessibilityLabel("Close split")
                 }.padding(8)
             }
             SourceEditor(symbols: symbols, text: buffer?.text ?? "",
@@ -443,11 +498,11 @@ struct WorkbenchView: View {
                         ForEach(model.tabs, id: \.self) { path in
                             HStack(spacing: 5) {
                                 Button {
-                                    model.run { try await model.save(); model.activate(path) }
+                                    switchFile(to: path) { model.activate(path) }
                                 } label: {
                                     Text((model.buffers[path]?.dirty == true ? "• " : "") + (path.last ?? "")).lineLimit(1)
                                 }.accessibilityLabel("Open tab \(path.last ?? "")")
-                                Button { model.run { try await model.closeTab(path) } } label: {
+                                Button { closeTab(path) } label: {
                                     Image(systemName: "xmark").font(.caption)
                                 }.accessibilityLabel("Close tab \(path.last ?? "")")
                             }.padding(8)
@@ -473,14 +528,14 @@ struct WorkbenchView: View {
                         Button("Matching Delimiter") { editorCommand("Matching Delimiter") }
                         Button("Toggle Comment") { editorCommand("Toggle Comment") }.keyboardShortcut("/")
                         Button("Fold / Unfold") { editorCommand("Fold / Unfold") }.disabled(model.buffers[file]?.large == true)
-                        Button("Close Tab") { model.run { try await model.closeTab(file) } }.keyboardShortcut("w")
+                        Button("Close Tab") { closeTab(file) }.keyboardShortcut("w")
                         Button("Restore Earlier Version") { model.run { versions = try await model.history(file); beginSearch("Local History") } }
                         Button("Reload from Disk") { discarding = true }
-                        if model.anyDirty { Button("Close Without Saving", role: .destructive) { closing = true } }
+                        if model.autosaveEnabled && model.anyDirty { Button("Close Without Saving", role: .destructive) { closing = true } }
                         if width != .compact {
-                            if model.secondary != nil { Button("Close Split") { model.secondary = nil } }
+                            if model.secondary != nil { Button("Close Split") { setSplit(nil) } }
                             ForEach(model.tabs.filter { $0 != file }, id: \.self) { path in
-                                Button("Split: \(path.last ?? "")") { model.secondary = path }
+                                Button("Split: \(path.last ?? "")") { setSplit(path) }
                             }
                         }
                     } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }
