@@ -196,6 +196,30 @@ final class Workspace: ObservableObject {
         if let path, path.first == last, path.count > 1 { try await load(path) }
     }
 
+    func localCommand(_ command: String, project name: String) async throws -> String {
+        guard project == name else { throw GitFailure("Project closed.") }
+        switch command {
+        case "help": return "pwd · ls [folder] · cat <file> · git status · clear\nPaths are relative to the project. Spaces in names are literal."
+        case "pwd": return "/" + (externalNames[name] ?? name)
+        case "git status":
+            guard externalNames[name] == nil else { throw GitFailure("Git requires a local project.") }
+            let snapshot = try await GitService.shared.snapshot(try await gitProjectURL(name))
+            guard snapshot.initialized else { return "No Git repository." }
+            if snapshot.changes.isEmpty { return "Clean working tree." }
+            return snapshot.changes.map { entry in
+                let flags = [(1, "staged"), (2, "working"), (4, "conflict")]
+                return flags.filter { Int(entry.flags) & $0.0 != 0 }.map { $0.1 }.joined(separator: "+") + "  " + entry.path
+            }.joined(separator: "\n")
+        default:
+            let parts = command.split(separator: " ", maxSplits: 1)
+            guard let verb = parts.first, verb == "ls" || (verb == "cat" && parts.count == 2)
+            else { throw GitFailure("Unsupported command or missing argument. Type help.") }
+            let path = [name] + (parts.count == 2 ? parts[1].components(separatedBy: "/") : [])
+            if verb == "ls" { return try await disk.entries(path).map { $0.name + ($0.folder ? "/" : "") }.joined(separator: "\n") }
+            return String(try await disk.read(path).prefix(65536))
+        }
+    }
+
     func gitProjectURL(_ name: String) async throws -> URL { try await disk.localProjectURL(name) }
 
     func refreshProjects() async throws {
