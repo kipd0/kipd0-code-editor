@@ -35,6 +35,7 @@ struct WorkbenchView: View {
     @State private var naming: Naming?
     @State private var name = ""
     @State private var selection: Entry?
+    @State private var managedProject: Entry?
     @State private var deletion: Entry?
     @State private var discarding = false
     @State private var closing = false
@@ -169,12 +170,25 @@ struct WorkbenchView: View {
                     HStack {
                         projectButton(entry.name)
                         Spacer()
-                        Menu {
+                        Button {
+                            managedProject = entry
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Manage \(entry.name)")
+                        .confirmationDialog("Manage \(entry.name)", isPresented: Binding(
+                            get: { managedProject?.id == entry.id },
+                            set: { if !$0 && managedProject?.id == entry.id { managedProject = nil } }
+                        )) {
                             Button("Git Repository") { gitSelection = GitSelection(project: entry.name) }
                             management(entry)
-                        } label: { Image(systemName: "ellipsis") }
-                        .accessibilityLabel("Manage \(entry.name)")
-                    }.buttonStyle(.borderless)
+                            Button("Cancel", role: .cancel) {}
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityElement(children: .contain)
                 }
             }
         }.refreshable { model.run { try await model.refreshProjects() } }
