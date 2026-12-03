@@ -1,9 +1,10 @@
-# Milestone 1 · Foundation / Build 01
+# kipd0 Code Editor · Milestone status
 
 - [x] Build 01 implementation on `milestone-1-foundation`
 - [x] Physical iPad acceptance, including Apple Files visibility (owner-reported)
 - [x] Foundation 1 accepted by owner; approved to prepare the Build 02 branch
-- [ ] Build 02 — Editor (next milestone; implementation not started)
+- [x] Build 02 — Professional Editor implementation, macOS CI and downloadable unsigned IPA
+- [x] Physical iPad acceptance of Build 02 — all 29 submitted device checks passed (owner-reported).
 - [ ] Builds 03–10 deferred
 
 ## Implemented
@@ -53,3 +54,93 @@ The initial simulator runs compiled and launched the app. XCTest found that a ne
 The editor supports one UTF-8 text buffer up to 2 MiB. Hidden items and symlinks are excluded. Directory listings refresh on reopen or collapse/expand. A force quit loses unsaved edits. There is no background recovery, file history or live external-change notification. The sidebar has fixed width. External folder bookmarks, tabs, syntax and search belong to Build 02. Detailed physical iPad/iPhone behavior beyond the accepted basic workflow, VoiceOver, IME, keyboard accessories and sustained typing latency still need hardware testing.
 
 Read AGENTS.md and this file first. Foundation 1 is accepted. Start Build 02 from `milestone-2-editor` when tasked by the owner. Before choosing a permanent editor engine, complete the comparative hardware spike described in docs/Editor.md; preserve the working Foundation baseline and repeat its regression tests.
+
+## Build 02 — Editor checkpoint (2026-12-02)
+
+Branch milestone-2-editor; base 46d5d31acc920402d89889877c7138e9b9a76570. AGENTS.md unchanged. UIKit remains provisional pending comparative hardware testing. No new dependencies.
+
+Implemented: bounded lexical syntax colors for source extensions (plain text fallback above 150,000 UTF-16 units), separate system/light/dark editor theme, keyword suggestions, up to 20 in-memory tabs with active-tab restoration at relaunch, independent two-file split on regular width, save-all preserving the existing baseline conflict check, in-memory cursor selection, literal find/replace next, quick open and cancellable bounded saved-file project search. Cmd-S/P/F/Shift-F/W/B exposed; native undo remains UIKit. Search skips hidden/symlink/binary/oversize source and is capped at 10,000 paths and 200 hits. Find/replace targets the primary pane. Programmatic replacement/completion undo and keyboard shortcut delivery unverified. Lexical coloring is not a grammar-complete engine. No remote services.
+
+Changed: ios/Workbench/Editor/SourceEditor.swift, Workspace/Workspace.swift, WorkbenchView.swift, FileSystem/ProjectDisk.swift, Settings/Preferences.swift, ios/WorkbenchUITests/PersistenceTests.swift, .github/workflows/ios.yml, STATUS.md. Extended Foundation persistence UI test to exercise a second tab. Existing CI storage checks, simulator tests and unsigned IPA export retained; commands above apply.
+
+Actual verification before push: complete AGENTS.md and STATUS.md read, source and history inspected, baseline Actions run 46899354935 confirmed successful. Linux lacks UIKit/Xcode/simulator and direct git network; no Build 02 Xcode or device test completed locally. Push should trigger CI; verify actual run and artifact before installing. Build 01 remains last known good. Do not mark Build 02 complete.
+
+Manual acceptance: repeat Foundation tests, edit Rust/HTML/Java with Unicode and IME, save and undo; create two tabs, split, edit both and save, inspect both in Files and relaunch; search nested saved source, quick-open a file and find/replace literal text; test theme, shortcuts, iPhone and rotation; externally modify a dirty file and ensure saving rejects stale content; open a 1 MiB file and verify plain-text fallback and measure typing/scrolling. No device metrics claimed.
+
+Remaining: recovery/autosave, external security-scoped folders, line numbers, folding, bracket/quote matching and pairing, auto-indent, multi-cursor, snippets beyond keywords, go-to-line, comment shortcut, command palette, touch accessory customization, persisted cursor positions, richer themes, live external edit notification and large-file syntax. Engine comparison, accessibility, Unicode/IME/undo behavior, device and performance gates unverified. Do not proceed to Build 03. Continue Build 02 after verifying this checkpoint.
+
+### Build 02 verification update
+
+Code checkpoint: bb33648ac4826b3fccd75e2bab86f416ce2b0e25. [Actions run 46927494858](https://github.com/kipd0/kipd0-code-editor/actions/runs/46927494858) started on this commit. At inspection, storage tests completed successfully; iPad simulator tests were still in progress; device archive and IPA were pending. Do not report these as passed or use the artifact until the run succeeds. Main's Foundation merge also passed [run 46924012804](https://github.com/kipd0/kipd0-code-editor/actions/runs/46924012804).
+
+Correction: the earlier isolated Linux Swift smoke-test claim was not backed by an observed tool execution record and is not counted as verified. CI results below are independently verified through GitHub Actions.
+
+### Build 02 CI and owner testing update
+
+GitHub Actions [run 46927494858](https://github.com/kipd0/kipd0-code-editor/actions/runs/46927494858) completed successfully for code commit bb33648ac4826b3fccd75e2bab86f416ce2b0e25. The [unsigned IPA artifact](https://github.com/kipd0/kipd0-code-editor/actions/runs/46927494858/artifacts/15633952257) and [simulator results](https://github.com/kipd0/kipd0-code-editor/actions/runs/46927494858/artifacts/15632982469) exist and are not expired at inspection. The owner reports testing everything in the preceding manual iPad checklist except the 1 MiB source file. Record this as owner-reported physical iPad testing, not independently measured or per-case logged; no physical iPhone result or performance measurement supplied. Large-file test was initially NOT TESTED; see subsequent performance report below. A synthetic 1,048,576-byte Rust source file was generated for the owner to open, scroll, edit, save and reopen. Remaining unimplemented Build 02 requirements above are unchanged. No merge or next milestone authorized.
+
+### Large-file performance regression and mitigation
+
+Owner physical iPad report for the 1 MiB synthetic Rust source on Build 02: scrolling smooth, typing very laggy. Typing performance gate FAIL (qualitative, no timing measurements). This is a blocking editor performance issue, not a pass. Save/reopen behavior for that particular file was not explicitly reported.
+
+Mitigation: SourceEditor uses explicit programmatic text revisions instead of comparing whole document bytes on every SwiftUI update; large plain-text editing no longer schedules repeated full-document attribute resets; Workspace keeps a conservative cached dirty flag and updates the latest native snapshot synchronously without publishing every large-buffer keystroke or cursor move. Large-file keyword suggestions are disabled in this fallback. Save still uses the original coordinated baseline conflict protection and exact UTF-8 comparison after save. Small-file autocomplete and syntax remain enabled. Full text snapshot bridging still occurs on native edits; this is not a fully incremental engine and performance must be measured again on iPad.
+
+Changed SourceEditor.swift, Workspace.swift, WorkbenchView.swift and STATUS.md only. Existing CI will run on push; no new Xcode or device result claimed before verification. Retest the same 1 MiB file: type at start/middle/end, backspace, undo/redo, find/select text, save immediately after typing, reopen and verify exact edits; check smooth scrolling, small-file highlighting/autocomplete, tabs/split, dirty flag and stale external save protection. Do not close Milestone 02 or merge until the remaining gates are addressed.
+
+### Optimized Build 02 retest — 2026-12-02
+
+[Commit 30a63c2](https://github.com/kipd0/kipd0-code-editor/commit/30a63c2caadd1d28375658be20f39043b08ec48c) passed [CI run 46933112954](https://github.com/kipd0/kipd0-code-editor/actions/runs/46933112954), including storage checks, iPad simulator workflow and unsigned device archive. [Unsigned IPA](https://github.com/kipd0/kipd0-code-editor/actions/runs/46933112954/artifacts/15636772819) and [simulator results](https://github.com/kipd0/kipd0-code-editor/actions/runs/46933112954/artifacts/15637116996) are present and not expired at inspection. Following the prior 1 MiB typing lag report and mitigation, the owner reports that it works now. Record qualitative owner-reported resolution of the typing regression; no quantified latency or independently observed hardware result, and no explicit per-case confirmation of large-file save/reopen, IME, undo or other regressions on this build. Required recovery, external folder access and editing essentials remain open. Keep this working checkpoint and finish Milestone 02 before advancing; no scope deferral or merge authorized.
+
+## Build 02 — Professional Editor device handoff
+
+The editor still uses UIKit. Opening a file above 150,000 UTF-16 units takes the existing plain-text path. That path skips gutter layout, folding, multi-cursor editing, completion and syntax coloring. The normal character-input path does not scan for matches or rebuild a line index for a large file. On smaller files the gutter uses TextKit line fragments for wrapped lines and updates logical line starts around each edit.
+
+### Verified build · 2026-12-03
+
+Code commit `decaa67945d7223e620823a809593367cdb6c533` on `milestone-2-editor` passed GitHub Actions with Xcode 16.4. The macOS storage executable passed the original file safety checks, journal round trip and removal, restart recovery against an external edit, and previous-version retrieval. The iPad Pro 11-inch (M4) simulator ran the persistence UI test with zero failures. It covered project and file creation, explicit save, tabs, relaunch, commenting from the palette, autosave across another relaunch and Go to Line by keyboard. [Actions run](https://github.com/kipd0/kipd0-code-editor/actions/runs/47013628671) · [Simulator results](https://github.com/kipd0/kipd0-code-editor/actions/runs/47013628671/artifacts/15676805062)
+
+The unsigned device archive passed. The downloaded artifact matched GitHub’s SHA-256 digest. Inspection of the inner IPA verified the arm64 device executable, iPhone and iPad support, minimum OS 16.0, Files sharing and opening in place. The inner IPA is 260,826 bytes with SHA-256 `82829cea4c0d8622282a02355a163f3acfa33d2e75dd5bfee87a745adeb15bb9`. Unzip the GitHub artifact and sign the IPA for your device. [Unsigned IPA artifact](https://github.com/kipd0/kipd0-code-editor/actions/runs/47013628671/artifacts/15675974916) · [Signing instructions](docs/Signing.md)
+
+Earlier simulator runs exposed failures opening an empty file, presenting editor actions and waiting for the line sheet to dismiss. The shipped revision owns its TextKit stack, defers the accessory toolbar until focus, provides a direct palette button and accepts Return for line navigation. CI prefers the installed iPad runtime matching the SDK. The physical folder picker, third-party provider behavior, IME, hardware shortcuts, fold rendering, multi-cursor behavior and sustained 1 MiB typing/scrolling on this revision await device testing. The device checklist below is the next acceptance step.
+
+### Saving and reopening
+
+Edits schedule an atomic recovery snapshot under Application Support and autosave after two seconds of inactivity. Moving the app out of the foreground requests a journal flush. A recovered buffer retains its original disk baseline. If Files or a provider changed the source, Save reports a conflict and leaves the edits available to copy. A sudden termination before a snapshot completes can lose the latest input. The editor checks clean tabs for external changes on returning to the foreground. A coordinated save checks every dirty tab it writes.
+
+Restore Earlier Version lists up to four prior disk revisions per file. History holds up to 128 revisions across all files with a shared 32 MiB cap and stays outside project directories. Restoring enters the ordinary edit/autosave flow. Cursor and selection offsets are stored per project and path. Local history and cursor identity follow paths, so a rename starts a new history at the destination.
+
+Open External Folder grants access through Files and stores a bookmark. Reopen the folder from External folders or Recent projects. The app holds the security scope while the project is open and refreshes stale bookmarks when the provider permits. External roots have independent identifiers even when their display names match. Provider availability, write permission and offline file availability depend on the selected folder.
+
+### Editor behavior and limitations
+
+The Command Palette button and Command-Shift-P open the searchable command list. File options include literal find/replace, go to line, comment toggling, delimiter navigation, folding, cursor controls, reload and local history. Format JSON preserves the spelling and order of JSON tokens. Other languages use the existing lexical syntax colors. Matching Delimiter counts nested brackets and handles escaped quotes on a line. It can match punctuation inside comments or string literals.
+
+Add Cursor supports up to 32 secondary positions on ordinary-sized buffers. Folding acts on a selection or the indented body below a header. Navigation and palette commands address the primary pane. The coding keyboard accepts up to six space-separated keys in Settings and includes editable text templates. Drag the explorer divider on iPad to resize it. File loading still has the 2 MiB UTF-8 limit. Full grammar parsing, a minimap, Vim mode and language-aware formatting beyond JSON are outside this build.
+
+### Physical iPad checklist
+
+Use a disposable project for the conflict and recovery exercises. The earlier physical iPad report applies to the optimized checkpoint above. Hardware results for this build are pending.
+
+1. Open Rust, HTML and Java files with Unicode, CRLF, wrapped lines and a trailing empty line. In File options, use Go to Line on the first, last and an invalid line. Check glyph alignment while scrolling, changing font size, rotating and splitting the editor.
+2. In a source file type an opening bracket or quote, enter text, then type the closing delimiter. Press Return after an indented block header. Try Matching Delimiter, native undo/redo, emoji deletion, selection replacement and an IME composition. Toggle Comment twice across several lines with Command-/ and verify the original line endings.
+3. Fold an indented block from its header, then unfold it. Select multiple lines to fold a chosen body. Save while folded and check the complete source in Files. The fold is a presentation change and is cleared when editing resumes. One fold per pane is supported.
+4. Choose Add Cursor at a selection or insertion point, move the active cursor elsewhere and type. Confirm both edits, then undo. Clear Extra Cursors to resume ordinary typing. Open the command palette with Command-Shift-P, filter by command name and use Go to Line. Change the coding keys in Settings and insert a snippet using the software keyboard.
+5. Type in both panes, stop for three seconds, and inspect both saved files. Select a range, wait a second and relaunch. Check the reopened tabs and selection. Restore an earlier saved version, inspect the text, then check Files after autosave.
+6. Open an external folder and edit a file in place. Relaunch and open another file through its saved bookmark. With the editor backgrounded, change a clean file in Files and return. Try an unavailable provider and verify the reported error.
+7. To exercise recovery without racing autosave, open a file, change its disk contents independently while the editor stays active in Split View, then type into the original buffer. Wait for the conflict, force quit and relaunch. Check that the recovered buffer contains your typing and Files still contains the independent version. Copy the recovered text before confirming Reload from Disk.
+8. Repeat the accepted 1 MiB test at the beginning, middle and end. Type continuously, scroll, undo/redo, pause for autosave, type again and explicitly save. Reopen and compare the edits. Record iPad model, OS, keyboard and any visible stalls. Repeat the Foundation create/rename/delete, split, search and appearance checks.
+
+
+### Build 02 physical iPad acceptance — 2026-12-03
+
+The owner submitted all 29 physical iPad checklist results as PASS for the final Build 02 IPA associated with code commit `decaa67945d7223e620823a809593367cdb6c533` and successful Actions run [47013628671](https://github.com/kipd0/kipd0-code-editor/actions/runs/47013628671). These are owner-reported device results, not independently observed measurements. All five checklist groups passed:
+
+- Editing essentials (8/8): line-number alignment while scrolling, Go to Line, bracket/quote pairing, Return indentation, undo/redo, commenting, folding without source loss, multi-cursor editing.
+- Editor interface (5/5): command palette, coding accessory symbols, custom keys/snippets, resizable explorer, restored tabs and cursor positions.
+- Autosave and recovery (4/4): autosave after 2–3 seconds, split-pane saving, recovery after force close, earlier saved version retrieval.
+- External folders (5/5): opening external folders, in-place create/edit, bookmark reopening after restart, external change detection, conflict protection.
+- Performance and regressions (7/7): smooth 1 MiB typing and scrolling, large-file undo/autosave/explicit save, small-file syntax/completion, search/find/replace, file/project CRUD, airplane-mode operation.
+
+The owner's earlier screenshot showed working lexical Rust highlighting and visible line numbers; minor cosmetic observations were the narrow EXPLORER label wrapping and possible slight gutter baseline offset. Owner subsequently reported line-number alignment test PASS. No quantitative latency, memory, exhaustive language/IME/provider matrix, or physical iPhone acceptance is claimed. Existing limitations remain: large-file plain-text fallback over 150,000 UTF-16 units, 2 MiB UTF-8 loading limit, bounded recovery/history, possible loss of newest input before recovery snapshot completion, provisional UIKit engine and lexical rather than full grammar highlighting. The device checklist is accepted at the reported level; the previous pending hardware status is superseded by this entry only for the submitted tests.
+
+Build 02 is an accepted working checkpoint. Preserve the verified [IPA](https://github.com/kipd0/kipd0-code-editor/actions/runs/47013628671/artifacts/15675974916). Next proposed step: owner authorizes merging `milestone-2-editor` into `main`, then create `milestone-3-git` from the merged main for Milestone 03. No merge, branch creation, or Milestone 03 implementation is performed by this documentation update.

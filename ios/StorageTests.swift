@@ -13,9 +13,9 @@ struct StorageTests {
     static func main() async throws {
         let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: temporary) }
-        let disk = ProjectDisk(documents: temporary)
+        let disk = ProjectDisk(documents: temporary, metadata: temporary.appendingPathComponent("Metadata"))
         _ = try await disk.entries([])
-        let project = ["Example"]
+        let project = ["Example-" + UUID().uuidString]
         let folder = project + ["Sources"]
         let file = folder + ["main.swift"]
         try await disk.create(project, folder: true)
@@ -27,11 +27,30 @@ struct StorageTests {
         try await expectFailure { try await disk.save("stale", path: file, baseline: "") }
         guard try await disk.read(file).utf8.elementsEqual(content.utf8) else { throw Failed(message: "Round trip") }
         try await expectFailure { try await disk.create(project + ["../escape"], folder: true) }
-        let projectURL = temporary.appendingPathComponent("Projects/Example")
+        let projectURL = temporary.appendingPathComponent("Projects").appendingPathComponent(project[0])
         try FileManager.default.createSymbolicLink(at: projectURL.appendingPathComponent("alias"), withDestinationURL: temporary)
         try await expectFailure { try await disk.create(project + ["alias", "escape"], folder: false) }
         try Data([0xff, 0]).write(to: projectURL.appendingPathComponent("binary"))
         try await expectFailure { _ = try await disk.read(project + ["binary"]) }
+        let recoveryPath = [UUID().uuidString, "draft.swift"]
+        try await disk.checkpoint(.init(text: content, baseline: "original"), path: recoveryPath)
+        let restored = try await disk.draft(recoveryPath)
+        guard restored?.text == content, restored?.baseline == "original" else { throw Failed(message: "Recovery snapshot") }
+        try await disk.discardDraft(recoveryPath)
+        guard try await disk.draft(recoveryPath) == nil else { throw Failed(message: "Draft removal") }
+        // Simulate termination after the journal flush and a simultaneous Files edit.
+        try await disk.checkpoint(.init(text: "recovered", baseline: content), path: file)
+        let reopened = ProjectDisk(documents: temporary, metadata: temporary.appendingPathComponent("Metadata"))
+        let external = "changed by another editor"
+        try Data(external.utf8).write(to: projectURL.appendingPathComponent("Sources/main.swift"), options: .atomic)
+        guard let recovered = try await reopened.draft(file) else { throw Failed(message: "Restart lost draft") }
+        try await expectFailure { try await reopened.save(recovered.text, path: file, baseline: recovered.baseline) }
+        guard try await reopened.read(file) == external else { throw Failed(message: "External edit overwritten") }
+        try await reopened.discardDraft(file)
+        try await reopened.save(content, path: file, baseline: external)
+        let versions = try await reopened.history(file)
+        guard let latest = versions.first, try await reopened.version(latest, path: file) == external
+        else { throw Failed(message: "Previous revision unavailable") }
         try await disk.rename(folder, to: "Code")
         guard try await disk.read(project + ["Code", "main.swift"]) == content else { throw Failed(message: "Rename") }
         try await disk.delete(project)

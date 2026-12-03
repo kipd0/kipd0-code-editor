@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 private enum Naming {
     case create([String], Bool), rename([String])
@@ -13,8 +14,21 @@ private enum Naming {
 struct WorkbenchView: View {
     @StateObject private var model = Workspace()
     @Environment(\.horizontalSizeClass) private var width
+    @AppStorage("codingSymbols") private var symbols = "{ ( [ : ="
     @AppStorage("fontSize") private var size = 15.0
+    @AppStorage("editorTheme") private var theme = "System"
+    @State private var searchMode: String?
+    @State private var query = ""
+    @State private var replacement = ""
+    @State private var hits: [SearchHit] = []
+    @State private var searching = false
+    @State private var searchError: String?
+    @Environment(\.scenePhase) private var phase
+    @State private var versions: [URL] = []
+    @State private var importing = false
     @State private var settings = false
+    @AppStorage("explorerWidth") private var explorerWidth = 260.0
+    @GestureState private var resizing: CGFloat = 0
     @State private var sidebar = true
     @State private var compactExplorer = true
     @State private var naming: Naming?
@@ -33,11 +47,23 @@ struct WorkbenchView: View {
                     } label: { Image(systemName: "sidebar.left") }.accessibilityLabel("Toggle explorer")
                 }
                 Image(systemName: "chevron.left.forwardslash.chevron.right").foregroundStyle(.tint)
-                Text(model.project ?? "kipd0").bold().lineLimit(1)
+                Text(model.project.map { model.externalNames[$0] ?? $0 } ?? "kipd0").bold().lineLimit(1)
                 Spacer()
                 if model.busy { ProgressView() }
                 if model.project != nil {
                     Button("Projects") { model.run { try await model.save(); try await model.close(); selection = nil } }
+                    Button { beginSearch("Command Palette") } label: {
+                        Image(systemName: "command").frame(minWidth: 32, minHeight: 44)
+                    }
+                    .accessibilityLabel("Command Palette")
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
+                    Menu {
+                        Button("Quick Open") { beginSearch("Quick Open") }.keyboardShortcut("p")
+                        Button("Project Search") { beginSearch("Project Search") }.keyboardShortcut("f", modifiers: [.command, .shift])
+                        Button("Toggle Explorer") {
+                            if width == .compact { compactExplorer.toggle() } else { sidebar.toggle() }
+                        }.keyboardShortcut("b")
+                    } label: { Image(systemName: "magnifyingglass").accessibilityLabel("Workspace search") }
                 }
                 Button { settings = true } label: { Image(systemName: "gearshape") }.accessibilityLabel("Settings")
             }.padding().background(.bar)
@@ -47,7 +73,17 @@ struct WorkbenchView: View {
                     if width == .compact {
                         if compactExplorer { explorer(project) } else { editor }
                     } else {
-                        if sidebar { explorer(project).frame(width: 260); Divider() }
+                        if sidebar {
+                            explorer(project).frame(width: min(380, max(180, explorerWidth + resizing)))
+                            Divider().frame(width: 10).contentShape(Rectangle())
+                                .gesture(DragGesture(coordinateSpace: .global)
+                                    .updating($resizing) { value, state, _ in state = value.translation.width }
+                                    .onEnded { explorerWidth = min(380, max(180, explorerWidth + $0.translation.width)) })
+                                .accessibilityLabel("Explorer width")
+                                .accessibilityAdjustableAction { direction in
+                                    explorerWidth = min(380, max(180, explorerWidth + (direction == .increment ? 20 : -20)))
+                                }
+                        }
                         editor
                     }
                 }
@@ -55,7 +91,23 @@ struct WorkbenchView: View {
         }
         .disabled(model.busy)
         .task { model.run { try await model.start() } }
+        .onChange(of: phase) { phase in
+            if phase == .active {
+                if model.project != nil { model.run { try await model.refreshOpenFiles() } }
+            } else { Task {
+                do { try await model.flushDrafts() } catch { model.error = error.localizedDescription }
+            } }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.folder]) { result in
+            switch result {
+            case .success(let url): model.run { try await model.openExternal(url); compactExplorer = true }
+            case .failure(let error): if (error as NSError).code != NSUserCancelledError { model.error = error.localizedDescription }
+            }
+        }
         .sheet(isPresented: $settings) { Preferences() }
+        .sheet(isPresented: Binding(get: { searchMode != nil }, set: { if !$0 { searchMode = nil } })) {
+            searchPanel
+        }
         .alert(naming?.title ?? "", isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } }), presenting: naming) { action in
             TextField("Name", text: $name).textInputAutocapitalization(.never).autocorrectionDisabled()
             Button("Cancel", role: .cancel) {}
@@ -77,13 +129,13 @@ struct WorkbenchView: View {
             Button("Cancel", role: .cancel) {}
         } message: { Text($0.folder ? "Delete \($0.name) and all its contents?" : "Delete \($0.name)?") }
         .alert("Reload from disk?", isPresented: $discarding) {
-            Button("Reload", role: .destructive) { if let file = model.file { model.run { try await model.load(file) } } }
+            Button("Reload", role: .destructive) { if let file = model.file { model.run { try await model.reload(file) } } }
             Button("Cancel", role: .cancel) {}
         } message: { Text("Unsaved edits to this file will be discarded.") }
         .alert("Close without saving?", isPresented: $closing) {
             Button("Discard Edits", role: .destructive) { model.run { try await model.close(); selection = nil } }
             Button("Cancel", role: .cancel) {}
-        } message: { Text("Unsaved text in this file will be lost. Copy any edits you want to keep first.") }
+        } message: { Text("Unsaved edits in all open tabs will be lost. Copy any edits you want to keep first.") }
         .alert("Workspace error", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button("OK") {}
         } message: { Text(model.error ?? "") }
@@ -97,12 +149,16 @@ struct WorkbenchView: View {
     private var library: some View {
         List {
             Section {
+                Button("Open External Folder…") { importing = true }
                 Button { prompt(.create([], true)) } label: { Label("New Project", systemImage: "folder.badge.plus") }
             } header: { Text("Workspace").font(.largeTitle.bold()).textCase(nil).foregroundStyle(.primary) }
             if !model.recent.isEmpty {
                 Section("Recent projects") {
                     ForEach(model.recent, id: \.self) { project in projectButton(project) }
                 }
+            }
+            if !model.externalNames.isEmpty {
+                Section("External folders") { ForEach(model.externalNames.keys.sorted(), id: \.self) { projectButton($0) } }
             }
             Section("All projects") {
                 if model.projects.isEmpty { Text("Create a project to start editing.").foregroundStyle(.secondary) }
@@ -119,7 +175,7 @@ struct WorkbenchView: View {
 
     private func projectButton(_ project: String) -> some View {
         Button { model.run { try await model.open(project); compactExplorer = true } }
-        label: { Label(project, systemImage: "folder") }
+        label: { Label(model.externalNames[project] ?? project, systemImage: "folder") }
     }
 
     private func management(_ entry: Entry) -> some View {
@@ -150,7 +206,7 @@ struct WorkbenchView: View {
             HStack {
                 Button { selection = nil } label: { Image(systemName: "house") }
                     .accessibilityLabel("Select project root")
-                Text(selected?.name ?? project).font(.caption).lineLimit(1)
+                Text(selected?.name ?? model.externalNames[project] ?? project).font(.caption).lineLimit(1)
                 Spacer()
                 if let selected {
                     Button { prompt(.rename(selected.path)) } label: { Image(systemName: "pencil") }
@@ -185,25 +241,243 @@ struct WorkbenchView: View {
         }.background(Color(uiColor: .secondarySystemBackground))
     }
 
+    private func beginSearch(_ mode: String) {
+        query = ""
+        replacement = ""
+        hits = []
+        searchError = nil
+        searchMode = mode
+    }
+    private var searchPanel: some View {
+        NavigationStack {
+            VStack {
+                if searchMode != "Local History" {
+                    TextField(searchMode == "Go to Line" ? "Line number" : "Search", text: $query)
+                        .textFieldStyle(.roundedBorder).padding(.horizontal)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .submitLabel(searchMode == "Go to Line" ? .go : .search)
+                        .onSubmit { if searchMode == "Go to Line" { goToLine() } }
+                }
+                if searchMode == "Local History", let file = model.file {
+                    if versions.isEmpty { Text("No earlier saved versions") }
+                    List(versions, id: \.self) { url in
+                        let millis = Double(url.lastPathComponent.split(separator: "-").last ?? "") ?? 0
+                        Button(Date(timeIntervalSince1970: millis / 1000).formatted(date: .abbreviated, time: .standard)) {
+                            model.run { try await model.restoreVersion(url, path: file); searchMode = nil }
+                        }
+                    }
+                } else if searchMode == "Go to Line" {
+                    Button("Go") { goToLine() }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .disabled(Int(query) == nil)
+                } else if searchMode == "Command Palette" {
+                    let commands = ["Quick Open", "Project Search"] + (model.file == nil ? [] : ["Find in File", "Go to Line", "Save", "Toggle Comment", "Matching Delimiter"] + (model.buffers[model.file ?? []]?.large == true ? [] : ["Fold / Unfold", "Add Cursor", "Clear Extra Cursors"]))
+                    List(commands.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }, id: \.self) { command in
+                        Button(command) {
+                            switch command {
+                            case "Save": searchMode = nil; model.run { try await model.save() }
+                            case "Add Cursor", "Clear Extra Cursors", "Toggle Comment", "Matching Delimiter", "Fold / Unfold":
+                                searchMode = nil
+                                editorCommand(command)
+                            default: beginSearch(command)
+                            }
+                        }
+                    }
+                } else if searchMode == "Find in File" {
+                    TextField("Replace with", text: $replacement).textFieldStyle(.roundedBorder).padding(.horizontal)
+                    Button("Find Next") { findNext(replace: false) }.disabled(query.isEmpty)
+                    Button("Replace Next") { findNext(replace: true) }.disabled(query.isEmpty)
+                } else {
+                    if searching { ProgressView() }
+                    Text("Up to 200 results · 10,000 paths · saved files").font(.caption).foregroundStyle(.secondary)
+                    List(hits) { hit in
+                        Button {
+                            searchMode = nil
+                            model.run {
+                                try await model.save()
+                                try await model.load(hit.path)
+                                if let line = hit.line {
+                                    let ns = model.text as NSString
+                                    var offset = 0
+                                    if line > 1 {
+                                        for _ in 1..<line where offset < ns.length {
+                                            offset = NSMaxRange(ns.lineRange(for: NSRange(location: offset, length: 0)))
+                                        }
+                                    }
+                                    model.select(hit.path, range: NSRange(location: offset, length: 0))
+                                }
+                                compactExplorer = false
+                            }
+                        } label: {
+                            VStack(alignment: .leading) {
+                                Text(hit.path.dropFirst().joined(separator: "/")).lineLimit(1)
+                                if let line = hit.line { Text("\(line): \(hit.preview)").font(.caption).lineLimit(2) }
+                            }
+                        }
+                    }
+                }
+                if let searchError { Text(searchError).foregroundStyle(.secondary).padding() }
+                Spacer(minLength: 0)
+            }
+            .navigationTitle(searchMode ?? "Search")
+            .toolbar { Button("Done") { searchMode = nil } }
+            .task(id: (searchMode ?? "") + ":" + query) {
+                guard let mode = searchMode, ["Quick Open", "Project Search"].contains(mode) else { return }
+                searching = true
+                do {
+                    try await Task.sleep(nanoseconds: 250_000_000)
+                    let result = try await model.search(query, content: mode == "Project Search")
+                    try Task.checkCancellation()
+                    hits = result
+                    searchError = nil
+                    searching = false
+                } catch is CancellationError {
+                } catch {
+                    searchError = error.localizedDescription
+                    searching = false
+                }
+            }
+        }
+    }
+    private func editorCommand(_ command: String) {
+        NotificationCenter.default.post(name: SourceEditor.command, object: command)
+    }
+
+    private func goToLine() {
+        guard let path = model.file, let number = Int(query), number > 0 else { searchError = "Enter a positive line number."; return }
+        let source = model.text as NSString
+        var offset = 0
+        var line = 1
+        while line < number, offset < source.length {
+            var end = 0, contents = 0
+            source.getLineStart(nil, end: &end, contentsEnd: &contents, for: NSRange(location: offset, length: 0))
+            guard end > contents else { break }
+            offset = end
+            line += 1
+        }
+        guard line == number else { searchError = "Line exceeds the file length."; return }
+        editorCommand("Unfold")
+        model.select(path, range: NSRange(location: offset, length: 0))
+        compactExplorer = false
+        searchMode = nil
+    }
+
+    private func findNext(replace: Bool) {
+        guard let path = model.file, let buffer = model.buffers[path], !query.isEmpty else { return }
+        let ns = buffer.text as NSString
+        let start = min(ns.length, NSMaxRange(buffer.selection))
+        var match = ns.range(of: query, options: [.literal], range: NSRange(location: start, length: ns.length - start))
+        if match.location == NSNotFound { match = ns.range(of: query, options: [.literal]) }
+        guard match.location != NSNotFound else { searchError = "No matches"; return }
+        if replace {
+            model.edit(path, text: ns.replacingCharacters(in: match, with: replacement))
+            match.length = (replacement as NSString).length
+        }
+        model.select(path, range: match)
+        searchMode = nil
+    }
+    private func pane(_ path: [String], primary: Bool) -> some View {
+        let buffer = model.buffers[path]
+        let completion = buffer?.large == true
+            ? (NSRange(location: 0, length: 0), [String]())
+            : CodeLex.completions(buffer?.text ?? "", filename: path.last ?? "", selection: buffer?.selection ?? NSRange(location: 0, length: 0))
+        return VStack(alignment: .leading, spacing: 0) {
+            if !primary {
+                HStack {
+                    Text(path.dropFirst().joined(separator: "/")).font(.caption.monospaced()).lineLimit(1)
+                    Spacer()
+                    Button { model.secondary = nil } label: { Image(systemName: "xmark") }.accessibilityLabel("Close split")
+                }.padding(8)
+            }
+            SourceEditor(symbols: symbols, text: buffer?.text ?? "",
+                         selection: buffer?.selection ?? NSRange(location: 0, length: 0),
+                         revision: buffer?.revision ?? 0,
+                         onEdit: { model.nativeEdit(path, text: $0, range: $1, length: $2) },
+                         onSelect: { model.select(path, range: $0, native: true) },
+                         size: size, filename: path.last ?? "", theme: theme, primary: primary, notify: { model.error = $0 }).id(path)
+            if !completion.1.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        ForEach(completion.1, id: \.self) { word in
+                            Button(word) {
+                                guard let current = model.buffers[path] else { return }
+                                let suggestion = CodeLex.completions(current.text, filename: path.last ?? "", selection: current.selection)
+                                guard suggestion.1.contains(word) else { return }
+                                let ns = current.text as NSString
+                                model.edit(path, text: ns.replacingCharacters(in: suggestion.0, with: word))
+                                model.select(path, range: NSRange(location: suggestion.0.location + (word as NSString).length, length: 0))
+                            }.buttonStyle(.bordered)
+                        }
+                    }.padding(4)
+                }
+            }
+        }
+    }
     private var editor: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if !model.tabs.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 3) {
+                        ForEach(model.tabs, id: \.self) { path in
+                            HStack(spacing: 5) {
+                                Button {
+                                    model.run { try await model.save(); model.activate(path) }
+                                } label: {
+                                    Text((model.buffers[path]?.dirty == true ? "• " : "") + (path.last ?? "")).lineLimit(1)
+                                }.accessibilityLabel("Open tab \(path.last ?? "")")
+                                Button { model.run { try await model.closeTab(path) } } label: {
+                                    Image(systemName: "xmark").font(.caption)
+                                }.accessibilityLabel("Close tab \(path.last ?? "")")
+                            }.padding(8)
+                            .background(model.file == path ? Color.accentColor.opacity(0.15) : Color.secondary.opacity(0.08))
+                        }
+                    }.padding(4)
+                }
+                Divider()
+            }
             if let file = model.file {
                 HStack {
                     Text(file.dropFirst().joined(separator: " / ")).font(.subheadline.monospaced()).lineLimit(1).truncationMode(.middle)
                     Spacer()
-                    Button("Save") { model.run { try await model.save() } }.keyboardShortcut("s").disabled(!model.dirty)
+                    Button("Save") { model.run { try await model.save() } }.keyboardShortcut("s")
                     Menu {
+                        Button("Find / Replace") { beginSearch("Find in File") }.keyboardShortcut("f")
+                        Button("Go to Line") { beginSearch("Go to Line") }.keyboardShortcut("l")
+                        Button("Add Cursor") { editorCommand("Add Cursor") }.disabled(model.buffers[file]?.large == true)
+                        Button("Clear Extra Cursors") { editorCommand("Clear Extra Cursors") }
+                        if file.last?.lowercased().hasSuffix(".json") == true {
+                            Button("Format JSON") { editorCommand("Format JSON") }
+                        }
+                        Button("Matching Delimiter") { editorCommand("Matching Delimiter") }
+                        Button("Toggle Comment") { editorCommand("Toggle Comment") }.keyboardShortcut("/")
+                        Button("Fold / Unfold") { editorCommand("Fold / Unfold") }.disabled(model.buffers[file]?.large == true)
+                        Button("Close Tab") { model.run { try await model.closeTab(file) } }.keyboardShortcut("w")
+                        Button("Restore Earlier Version") { model.run { versions = try await model.history(file); beginSearch("Local History") } }
                         Button("Reload from Disk") { discarding = true }
-                        if model.dirty { Button("Close Without Saving", role: .destructive) { closing = true } }
-                    } label: { Image(systemName: "ellipsis.circle").accessibilityLabel("File options") }
+                        if model.anyDirty { Button("Close Without Saving", role: .destructive) { closing = true } }
+                        if width != .compact {
+                            if model.secondary != nil { Button("Close Split") { model.secondary = nil } }
+                            ForEach(model.tabs.filter { $0 != file }, id: \.self) { path in
+                                Button("Split: \(path.last ?? "")") { model.secondary = path }
+                            }
+                        }
+                    } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }
+                    .accessibilityLabel("File options")
                 }.padding()
                 Divider()
-                SourceEditor(text: $model.text, size: size).id(file)
+                HStack(spacing: 0) {
+                    pane(file, primary: true).frame(maxWidth: .infinity)
+                    if width != .compact, let secondary = model.secondary, secondary != file {
+                        Divider()
+                        pane(secondary, primary: false).frame(maxWidth: .infinity)
+                    }
+                }
                 Divider()
                 HStack {
-                    Text(model.dirty ? "Unsaved changes" : "Saved")
+                    Text(model.anyDirty ? "Unsaved changes" : "Saved")
                     Spacer()
-                    Text("UTF-8  ·  Plain text")
+                    Text("UTF-8 · " + ((file.last ?? "") as NSString).pathExtension.uppercased())
                 }.font(.caption.monospaced()).padding(8).background(.bar)
             } else {
                 VStack(spacing: 12) {

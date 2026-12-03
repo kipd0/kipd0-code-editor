@@ -1,4 +1,4 @@
-name: Build 01
+name: iOS build and tests
 on:
   push:
     paths:
@@ -24,10 +24,29 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild -version
-          device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for r,ds in sorted(json.load(sys.stdin)["devices"].items(), reverse=True) if ".iOS-" in r for d in ds if d["name"].startswith("iPad")))')
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          runtimes = json.load(sys.stdin)["devices"]
+          matching = "com.apple.CoreSimulator.SimRuntime.iOS-" + sys.argv[1].replace(".", "-")
+          ordered = sorted(runtimes, key=lambda runtime: (runtime == matching, runtime), reverse=True)
+          print(next(d["udid"] for r in ordered if ".iOS-" in r for d in runtimes[r] if d["name"].startswith("iPad")))
+          ' "$sdk")
           xcrun simctl bootstatus "$device" -b
           xcodebuild test -project Workbench.xcodeproj -scheme Workbench -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO -resultBundlePath TestResults.xcresult 2>&1 | tee "$RUNNER_TEMP/xcode.log" || {
             awk '/error:|failed -|Failed to|Testing failed/ { print "::error::" $0 }' "$RUNNER_TEMP/xcode.log"
+            python3 - <<'PYTHON'
+          import glob, json, os
+          reports = glob.glob(os.path.expanduser("~/Library/Logs/DiagnosticReports/Workbench*.ips"))
+          for report in sorted(reports, key=os.path.getmtime, reverse=True)[:2]:
+              with open(report) as stream:
+                  stream.readline()
+                  crash = json.load(stream)
+              thread = next((t for t in crash.get("threads", []) if t.get("triggered")), {})
+              frames = crash.get("lastExceptionBacktrace") or thread.get("frames", [])
+              symbols = [frame.get("symbol", str(frame.get("imageOffset"))) for frame in frames[:24]]
+              print("::error::Simulator crash", crash.get("exception"), " → ".join(symbols))
+          PYTHON
             exit 1
           }
       - uses: actions/upload-artifact@v4
