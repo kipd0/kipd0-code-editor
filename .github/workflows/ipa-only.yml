@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - milestone-3-git
+      - milestone-4-connections
     paths:
       - 'ios/**'
       - '.github/workflows/ipa-only.yml'
