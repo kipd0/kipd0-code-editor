@@ -167,6 +167,27 @@ struct SyncEngine {
         return result
     }
 
+    /// Hold the same workspace lease through verification and SSH execution.
+    func withBuildSnapshot<T>(_ plan: SyncPlan, choices: Set<String>, execute: (String) throws -> T) throws -> T {
+        guard policy.verifyUnchanged, plan.pending == nil,
+              !plan.rows.contains(where: { $0.masksSource || $0.action == .blocked || ($0.needsChoice && !choices.contains($0.path)) }) else {
+            throw SyncFailure("Full verification and resolution of every conflict and deletion are required to build.")
+        }
+        _ = try apply(plan, choices: choices)
+        let verified = try preview()
+        func sources(_ plan: SyncPlan) -> [[String]] {
+            plan.rows.compactMap { row in row.local.map { [row.path, $0] } }
+        }
+        guard verified.pending == nil, verified.rows.allSatisfy({
+            !$0.masksSource && [.identical, .excluded, .remoteOnly].contains($0.action)
+        }), sources(verified) == sources(plan) else {
+            throw SyncFailure("The source snapshot changed. Preview again before building.")
+        }
+        let digest = syncDigest(try JSONEncoder().encode(sources(verified)))
+        try files.checkCancellation()
+        return try withExtendedLifetime(store) { try execute(digest) }
+    }
+
     private func mutate(_ row: SyncRow, state: inout SyncState, progress: @escaping (Int) -> Void) throws {
         let tx = SyncTransaction(path: row.path, before: row.remote, after: row.local)
         let bytes: Data?

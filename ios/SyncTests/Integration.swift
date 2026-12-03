@@ -77,8 +77,40 @@ private struct Integration {
         try interruptions(f)
         try verification(f)
         try boundaries(f)
+        try buildGate(f)
         try slow(f)
         print("PASS production synchronization over verified OpenSSH/SFTP")
+    }
+
+    static func buildGate(_ f: Fixture) throws {
+        let source = f.root.appendingPathComponent("build-local")
+        try f.put(source, "Main.java", "class Main { public static void main(String[] args) { System.exit(17); } }")
+        let policy = try SyncPolicy(verifyUnchanged: true)
+        let remote = f.parent.appendingPathComponent("build-gate")
+        try f.put(remote, "target/cache", "retain")
+        var client: OpaquePointer?
+        try f.session(folder: "build-gate", policy: policy, local: source, report: { _, c in client = c }) { engine in
+            let reviewed = try engine.preview()
+            try engine.withBuildSnapshot(reviewed, choices: []) { digest in
+                try require(digest.count == 64)
+                var code: Int32 = -1
+                let command = "cd '" + remote.path + "' && java -m jdk.compiler/com.sun.tools.javac.Main -d target Main.java && java -cp target Main"
+                let error = ws_command(client, command, 0, &code, { _, _, _, _ in }, nil, nil)
+                try require(error == nil && code == 17)
+            }
+            try f.put(remote, "Main.java", "conflict")
+            let conflict = try engine.preview()
+            var ran = false
+            try rejects("unresolved conflict") {
+                try engine.withBuildSnapshot(conflict, choices: []) { _ in ran = true }
+            }
+            try rejects("stale build review") {
+                try engine.withBuildSnapshot(reviewed, choices: []) { _ in ran = true }
+            }
+            try require(!ran)
+            try require(try f.read(remote, "target/cache") == Data("retain".utf8))
+        }
+        print("PASS verified remote compile, exit status, cache retention and failed-sync build gate")
     }
 
     static func manifests(_ f: Fixture) throws {

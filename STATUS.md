@@ -289,3 +289,13 @@ Owner reported **9/9 essential physical iPad checks PASS** using the Build 05 IP
 - [Full CI](https://github.com/kipd0/kipd0-code-editor/actions/runs/47181682324) remains RED: [foundation job](https://github.com/kipd0/kipd0-code-editor/actions/runs/47181682324/job/144522383829) failed at Test on iPad. `PersistenceTests.testEditSaveAndRestore` timed out at line 77 while waiting for the autosave switch value; `testGitWorkingAndStagedDiff` passed (1 of 2 simulator tests passed). The previous Build 04 physical manual-save checks passed, but this does not prove an automation-only failure. Keep the test and investigate before release; any real save/recovery regression or security/data-safety failure remains a blocker.
 
 Owner authorizes merging this working checkpoint into main and creating `milestone-6-remote-builds` from the resulting main. This is not full CI/release acceptance. Defer LiveContainer-specific compatibility work and unresolved simulator UI investigation to the final testing/polish milestone unless real functionality or data safety is affected. No test is disabled. Build 06 must implement the remote build workflow in AGENTS.md, preserve sync protections, prevent compilation after failed/unresolved sync, retain build caches, stream output and report exit status, and retrieve explicitly selected build artifacts safely. Follow the incremental checkpoint and no-CI-wait handoff rules. No later milestone implementation is authorized by this checkpoint.
+
+## Build 06 · Remote builds
+
+### Verified synchronization checkpoint
+
+The command gate holds the workspace lock from reviewed batch application through SSH execution. It requires full remote hashing, an empty recovery journal, resolved decisions, no masked source and a final matching source manifest. The snapshot hashes the ordered included source paths and contents. Ordinary sync retains its opt-in verification and default conflict choices.
+
+Local Swift 6.1.2, patched pinned libssh2 and disposable OpenSSH passed `ios/SyncTests/test.sh`, including remote Java compilation and execution (observed exit 17), cache retention, refusal after unresolved conflict or stale review, and the existing transfer, recovery and SSH tests. The first local run caught a change to the ordinary symlink preview classification. The corrected implementation preserves its excluded row and separately flags the masked build source. Profile UI, output, artifacts, navigation and device acceptance are pending at this checkpoint.
+
+At task start the main merge CI was running. On the preceding Build 05 code the Linux SSH/sync job and independent IPA passed. The simulator autosave-switch timeout remained open as documented above.

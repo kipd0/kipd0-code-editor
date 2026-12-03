@@ -94,6 +94,7 @@ struct SyncRow: Equatable, Identifiable {
     var baseline: String?
     var bytes = 0
     var note = ""
+    var masksSource = false
     var renamedTo: String?
     var id: String { path }
     var needsChoice: Bool { action == .deletion || action == .conflict }
@@ -190,7 +191,10 @@ struct SyncManifest {
             let parent = path.split(separator: "/").dropLast().joined(separator: "/")
             if blockedFolders.contains(parent) { blockedFolders.insert(path); continue }
             let l = local.kinds[path], r = remote.kinds[path], base = state.baseline[path]
-            if let why = local.exclusions[path] ?? remote.exclusions[path] ?? policy.exclusion(path) {
+            if r == .special, l != nil, local.exclusions[path] == nil {
+                rows.append(SyncRow(path: path, action: .excluded, note: "Remote special file masks local source. Resolve before building.", masksSource: true))
+                blockedFolders.insert(path)
+            } else if let why = local.exclusions[path] ?? remote.exclusions[path] ?? policy.exclusion(path) {
                 rows.append(SyncRow(path: path, action: .excluded, note: why))
                 blockedFolders.insert(path)
             } else if l == .directory || r == .directory {
