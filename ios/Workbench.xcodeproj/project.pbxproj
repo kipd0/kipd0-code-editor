@@ -121,7 +121,7 @@
                 SWIFT_OBJC_BRIDGING_HEADER = "Workbench-Bridging-Header.h";
                 HEADER_SEARCH_PATHS = "$(SRCROOT)/.git-build/$(PLATFORM_NAME)/include";
                 LIBRARY_SEARCH_PATHS = "$(SRCROOT)/.git-build/$(PLATFORM_NAME)/lib";
-                OTHER_LDFLAGS = ("-weak-lswiftWebKit", "-lgit2", "-lssh2", "-lcrypto", "-lz", "-framework", "Security", "-framework", "CoreFoundation", );
+                OTHER_LDFLAGS = ("-Wl,-dead_strip_dylibs", "-lgit2", "-lssh2", "-lcrypto", "-lz", "-framework", "Security", "-framework", "CoreFoundation", );
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				ENABLE_TESTABILITY = "YES";
 			};
@@ -137,7 +137,7 @@
                 SWIFT_OBJC_BRIDGING_HEADER = "Workbench-Bridging-Header.h";
                 HEADER_SEARCH_PATHS = "$(SRCROOT)/.git-build/$(PLATFORM_NAME)/include";
                 LIBRARY_SEARCH_PATHS = "$(SRCROOT)/.git-build/$(PLATFORM_NAME)/lib";
-                OTHER_LDFLAGS = ("-weak-lswiftWebKit", "-lgit2", "-lssh2", "-lcrypto", "-lz", "-framework", "Security", "-framework", "CoreFoundation", );
+                OTHER_LDFLAGS = ("-Wl,-dead_strip_dylibs", "-lgit2", "-lssh2", "-lcrypto", "-lz", "-framework", "Security", "-framework", "CoreFoundation", );
 			};
 		};
 		000000000000000000000012 = {
