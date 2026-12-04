@@ -155,13 +155,32 @@ struct BuildSettings: Codable, Equatable {
     func execute(_ action: BuildAction, profileName: String, plan: SyncPlan, choices: Set<String>,
                  engine: SyncEngine, client: OpaquePointer, windows: Bool, output: BuildOutput,
                  historyKey: String, started: () -> Void) throws -> BuildRecord {
-        let invocation = try profile(action).invocation(root: engine.files.destination, windows: windows)
+        let invocation = try profile(action).invocation(root: engine.files.helper == nil ? engine.files.destination : ".", windows: windows)
         return try engine.withBuildSnapshot(plan, choices: choices) { digest in
             guard try engine.files.kind(directory) == .directory else {
                 throw SyncFailure("Working directory is unavailable.")
             }
             var record = BuildRecord(id: UUID(), profile: profileName, action: action.rawValue,
                                      root: engine.files.destination, snapshot: digest, started: Date())
+            if let helper = engine.files.helper {
+                let paths = artifacts.split(whereSeparator: \.isNewline).map(String.init)
+                guard paths.count <= 64, paths.allSatisfy(SyncPolicy.validPath) else {
+                    throw SyncFailure("Enter up to 64 valid relative artifact paths.")
+                }
+                let sources = plan.rows.compactMap { row in row.local.map { [row.path, $0] } }
+                record.jobDirectory = directory
+                record.jobParser = parser
+                record.helperScope = engine.store.scope
+                record.artifactPaths = Array(Set(paths)).sorted()
+                record.result = "Submission unconfirmed"
+                try record.save(key: historyKey)
+                let reply = try helper.call(["op": "start", "id": record.jobID, "root": record.root,
+                                             "sources": sources, "command": invocation, "artifacts": paths])
+                guard reply.state == "running" else { throw SyncFailure("Unconfirmed helper job.") }
+                record.result = "Submitted"
+                try record.save(key: historyKey)
+                return record
+            }
             try record.save(key: historyKey)
             try engine.files.checkCancellation()
             let start = ProcessInfo.processInfo.systemUptime
@@ -189,6 +208,14 @@ struct BuildRecord: Identifiable, Codable {
     let started: Date
     var result = "Exit unconfirmed"
     var duration: TimeInterval?
+
+    var snapshotRoot: String?
+    var jobDirectory: String?
+    var jobParser: String?
+    var helperScope: String?
+    var artifactPaths: [String]?
+    var logOffset: Int?
+    var jobID: String { id.uuidString.lowercased().replacingOccurrences(of: "-", with: "") }
 
     // Call while holding the workspace lease. Keep commands and output out of persisted history.
     func save(key: String) throws {

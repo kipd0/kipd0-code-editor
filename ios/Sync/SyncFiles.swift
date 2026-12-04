@@ -172,8 +172,11 @@ final class SyncFiles {
         return kind
     }
 
+    var helper: PersistentJobClient?
+
     func hash(_ path: String) throws -> String? {
         guard try kind(path) != .absent else { return nil }
+        if let helper { return try helper.digest(root: destination, path: path) }
         var bytes = [UInt8](repeating: 0, count: 32)
         try checkIO(ws_sync_hash(remote, path, &bytes), path)
         return hex(bytes)

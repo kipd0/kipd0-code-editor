@@ -17,6 +17,7 @@ enum { WS_EXEC, WS_PTY_SHELL, WS_PTY_EXEC };
 const char *ws_command(WSClient *, const char *command, int pty, int *status,
                        WSOutput, WSInput, void *);
 const char *ws_command_wake(WSClient *, const char *, int, int *, WSOutput, WSInput, void *, int wake_fd);
+const char *ws_helper(WSClient *, const uint8_t *frame, size_t length, uint8_t *reply, size_t capacity, size_t *received);
 int ws_valid_component(const char *name);
 typedef int (*WSEntry)(void *, const char *, int directory);
 enum { WS_LIST, WS_GET, WS_PUT, WS_MAX_FILE = 8 * 1024 * 1024 };

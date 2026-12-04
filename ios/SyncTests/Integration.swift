@@ -72,6 +72,7 @@ private struct Fixture {
 private struct Integration {
     static func main() throws {
         let f = try Fixture()
+        try persistent(f)
         try manifests(f)
         try conflicts(f)
         try interruptions(f)
@@ -82,6 +83,46 @@ private struct Integration {
         try rustProfile(f)
         try slow(f)
         print("PASS production synchronization over verified OpenSSH/SFTP")
+    }
+
+    static func persistent(_ f: Fixture) throws {
+        let local = f.root.appendingPathComponent("helper-local")
+        let full = try SyncPolicy(verifyUnchanged: true)
+        let key = UUID().uuidString
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+        let source = Data(repeating: 65, count: 30000)
+        try f.put(local, "src/input", source)
+        var settings = BuildSettings()
+        settings.directory = "src"
+        settings.build = "sleep 1; cp input output; printf ready; exit 19"
+        settings.artifacts = "src/output"
+        var client: OpaquePointer?
+        let record = try f.session(folder: "persistent", policy: full, local: local, report: { _, c in client = c }) { engine in
+            let review = try engine.preview()
+            guard let client else { throw SyncFailure("Missing SSH client") }
+            let helper = PersistentJobClient(client: client)
+            _ = try helper.detect()
+            engine.files.helper = helper
+            let record = try settings.execute(.build, profileName: "Persistent", plan: review, choices: [],
+                                              engine: engine, client: client, windows: false, output: BuildOutput(), historyKey: key) {}
+            try require(engine.files.payload.read == 0)
+            return record
+        }
+        try f.put(f.parent, "persistent/src/input", "changed after submission")
+        try f.session(folder: "persistent", policy: full, local: local, report: { _, c in client = c }) { engine in
+            _ = try engine.preview()
+            guard let client else { throw SyncFailure("Missing SSH client") }
+            let helper = PersistentJobClient(client: client)
+            var reply = try helper.call(["op": "read", "id": record.jobID, "offset": 0])
+            for _ in 0..<50 where reply.state == "running" {
+                Thread.sleep(forTimeInterval: 0.1)
+                reply = try helper.call(["op": "read", "id": record.jobID, "offset": 0])
+            }
+            try require(reply.exit == 19 && reply.bytes == Data("ready".utf8).base64EncodedString())
+            try require(try helper.artifact(record, path: "src/output") == source)
+            try rejects("undeclared helper artifact") { _ = try helper.artifact(record, path: "src/input") }
+        }
+        print("PASS Swift helper detection, verified snapshot, zero SFTP hash payload, reconnect and chunked artifact")
     }
 
     static func buildGate(_ f: Fixture) throws {

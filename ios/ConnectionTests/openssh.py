@@ -11,6 +11,7 @@ import resource
 import select
 import statistics
 import socket
+import shutil
 import socketserver
 import subprocess
 import tempfile
@@ -138,10 +139,15 @@ def verify(folder, sync_driver):
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
+    if sync_driver:
+        install = folder/'.local/bin/kipd0-helper'
+        install.parent.mkdir(parents=True)
+        shutil.copy2(os.environ['BUILD_TEST_HELPER'], install)
     conf = folder/'sshd.conf'
     conf.write_text(f'''ListenAddress 127.0.0.1
 Port {port}
 HostKey {folder}/host
+SetEnv HOME={folder}
 AuthorizedKeysFile {folder}/identity.pub
 PidFile {folder}/sshd.pid
 StrictModes no

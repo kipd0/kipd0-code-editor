@@ -175,6 +175,37 @@ done:
     return err;
 }
 
+// One framed request per authenticated, non-PTY channel. Drop remote stderr:
+// shell diagnostics and banners are not protocol data.
+const char *ws_helper(WSClient *c, const uint8_t *frame, size_t length,
+                      uint8_t *reply, size_t capacity, size_t *received) {
+    if(!c->authenticated || length < 5 || length > 1048581 || capacity > 65536)
+        return "Invalid helper request.";
+    LIBSSH2_CHANNEL *ch = libssh2_channel_open_session(c->session);
+    if(!ch) return "Could not open helper channel.";
+    const char *err = "Helper unavailable or incompatible. Check installation or turn off persistent jobs.";
+    if(libssh2_channel_handle_extended_data2(ch, LIBSSH2_CHANNEL_EXTENDED_DATA_IGNORE) ||
+       libssh2_channel_exec(ch, "exec \"$HOME/.local/bin/kipd0-helper\" stdio")) goto done;
+    for(size_t offset = 0; offset < length;) {
+        ssize_t n = libssh2_channel_write(ch, (const char *)frame + offset, length - offset);
+        if(n <= 0) goto done;
+        offset += (size_t)n;
+    }
+    if(libssh2_channel_send_eof(ch)) goto done;
+    *received = 0;
+    while(*received < capacity) {
+        ssize_t n = libssh2_channel_read(ch, (char *)reply + *received, capacity - *received);
+        if(n < 0) goto done;
+        if(!n) break;
+        *received += (size_t)n;
+    }
+    if(*received < capacity && libssh2_channel_eof(ch) && !libssh2_channel_close(ch)
+       && libssh2_channel_get_exit_status(ch) == 0) err = NULL;
+done:
+    libssh2_channel_free(ch);
+    return err;
+}
+
 LIBSSH2_SFTP *ws_open_sftp(WSClient *c, uint8_t *fingerprint) {
     if(!c->authenticated) return NULL;
     if(fingerprint) memcpy(fingerprint, c->hash, 32);

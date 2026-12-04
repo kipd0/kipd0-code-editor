@@ -319,6 +319,7 @@ fn dispatch(request: Request) -> Result<Value> {
             let mut buf = Vec::new();
             f.take((size - offset).min(CHUNK as u64))
                 .read_to_end(&mut buf)?;
+            reply["snapshotRoot"] = json!(dir.join("source"));
             reply["bytes"] = json!(STANDARD.encode(&buf));
             reply["next"] = json!(offset + buf.len() as u64);
             reply["size"] = json!(size);
