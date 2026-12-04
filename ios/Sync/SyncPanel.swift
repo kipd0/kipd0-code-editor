@@ -3,12 +3,12 @@ import UniformTypeIdentifiers
 
 private enum SyncRequest {
     case command(SyncPlan, Set<String>, BuildAction), artifact(String)
-    case preview, apply(SyncPlan, Set<String>), recover(SyncPlan)
+    case preview, apply(SyncPlan, Set<String>), recover(SyncPlan), resetHistory
 }
 
 private enum SyncOutcome {
     case built(BuildRecord, Set<String>), artifact(String, Data)
-    case preview(SyncPlan, UInt64), applied(SyncResult), recovered
+    case preview(SyncPlan, UInt64), applied(SyncResult), recovered, historyReset
 }
 
 @MainActor
@@ -27,6 +27,7 @@ struct SyncPanel: View {
     @State private var operationID: UUID?
     @State private var status = ""
     @State private var confirming = false
+    @State private var confirmingReset = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
 
@@ -117,6 +118,12 @@ struct SyncPanel: View {
                     }
                     if !status.isEmpty { Text(status).textSelection(.enabled) }
                 }
+                Section {
+                    Button("Reset Sync History…", role: .destructive) { confirmingReset = true }
+                        .disabled(task != nil || workspace.busy)
+                } footer: {
+                    Text("Forget only the saved sync baseline for this project, server and remote folder. Local and remote files are not deleted. Recover interrupted transfers first.")
+                }
                 if let plan { review(plan) }
                 if builds { buildControls }
             }
@@ -139,6 +146,12 @@ struct SyncPanel: View {
             .fileExporter(isPresented: $exporting, document: exportFile, contentType: .data, defaultFilename: filename) { result in
                 if case .failure(let error) = result { status = error.localizedDescription }
                 exportFile = nil
+            }
+            .confirmationDialog("Reset sync history?", isPresented: $confirmingReset, titleVisibility: .visible) {
+                Button("Reset Sync History", role: .destructive) { start(.resetHistory) }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Forget the saved sync history for \(server.user)@\(server.host):\(server.port) · \(server.root) / \(folder). No project files or build history will be changed. The next preview is a first sync: differing existing files require review, and remote-only files are preserved.")
             }
             .alert(builds ? "Sync and execute on server?" : "Apply reviewed changes?", isPresented: $confirming) {
                 Button("Cancel", role: .cancel) {}
@@ -339,6 +352,7 @@ struct SyncPanel: View {
                     case .preview: return .preview(try engine.preview(), files.payload.read)
                     case let .apply(plan, choices): return .applied(try engine.apply(plan, choices: choices))
                     case .recover(let plan): try engine.recover(plan); return .recovered
+                    case .resetHistory: try engine.resetHistory(); return .historyReset
                     }
                 }
                 try Task.checkCancellation()
@@ -358,6 +372,7 @@ struct SyncPanel: View {
                 case .applied(let result):
                     status = "Verified \(result.uploaded) uploads (\(result.bytes) bytes) and \(result.deleted) deletions. Kept \(result.kept) unselected conflicts or deletions."
                 case .recovered: status = "Interrupted transfer reconciled. Preview again to continue."
+                case .historyReset: status = "Sync history reset for this remote workspace. No project files were changed. Preview again before syncing."
                 }
             } catch is HostChallenge {
                 status = "Host verification required. Return to the server profile and use Test Connection to verify the fingerprint, then retry."

@@ -31,6 +31,10 @@ Defaults skip `target`, `node_modules`, `.gradle`, `build`, `DerivedData`, `.bui
 
 Each side is limited to 10,000 visited entries and 64 path components. Each transferred file is limited to 8 MiB. One SFTP session processes the batch one file at a time, with writes of up to 32 KiB. Empty files sync. Parent directories are created for files and directories are retained after deletions. Standalone empty directories, ACL/xattr replication and block-level resume are outside this version. New files use owner-only permissions with an executable bit when appropriate. Updates preserve the remote Unix permission bits where the server supports them.
 
+### Reset sync history
+
+In **Batch Sync** or **Remote Builds**, select the dedicated remote subfolder and choose **Reset Sync History…**, then confirm. The app authenticates the server and clears only the saved baseline for the current project, server identity and canonical destination. It does not change local or remote project files, credentials, exclusions, build profiles or build history. This action is available even when preview fails, including a collision with an obsolete filename in the baseline. It refuses to reset while an interrupted transfer needs recovery. A new preview is required afterward: identical files can be adopted, differing existing files require explicit conflict review, and remote-only files are preserved. Real filename collisions still need to be resolved on disk.
+
 ### Recovery
 
 After a disconnect, reopen the same server and subfolder and choose **Preview Sync**. If an operation was interrupted, choose **Recover Interrupted Transfer**, then preview again. Completed files have individual verified checkpoints. A partial file is retried from its beginning.

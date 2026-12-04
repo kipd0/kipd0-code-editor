@@ -76,6 +76,7 @@ private struct Integration {
         try conflicts(f)
         try interruptions(f)
         try verification(f)
+        try resetHistory(f)
         try boundaries(f)
         try buildGate(f)
         try rustProfile(f)
@@ -388,6 +389,8 @@ private struct Integration {
         try f.session { engine in
             let interrupted = try engine.preview()
             try require(interrupted.pending?.path == b)
+            try rejects("reset while interrupted") { try engine.resetHistory() }
+            try require(try engine.preview().pending == interrupted.pending)
             try engine.recover(interrupted)
             let retry = try engine.preview()
             try require(retry.rows.first { $0.path == a }?.action == .unchanged)
@@ -429,6 +432,51 @@ private struct Integration {
             try require(try engine.preview().rows.first { $0.path == b }?.action == .conflict)
         }
         print("PASS socket cancellation mid-file, checkpointed retry, capture-gap restoration, concurrent writer preserves both versions")
+    }
+
+    static func resetHistory(_ f: Fixture) throws {
+        let local = f.root.appendingPathComponent("reset-local")
+        let remote = f.parent.appendingPathComponent("reset-project")
+        try f.put(local, "cargo.toml", "manifest")
+        try f.put(local, "unchanged.txt", "same")
+        try f.put(local, "edited.txt", "local")
+        try f.put(remote, "server-only", "keep")
+        for profile in ["reset-profile", "other-profile"] {
+            try f.session(folder: "reset-project", profile: profile, local: local) { engine in
+                _ = try engine.apply(engine.preview(), choices: [])
+                try require(try engine.store.load().baseline.count == 3)
+            }
+        }
+        // A stale case-only name in the baseline blocks preview even after
+        // the old remote name is removed. Reset must work without a preview.
+        try f.fm.moveItem(at: local.appendingPathComponent("cargo.toml"), to: local.appendingPathComponent("Cargo.toml"))
+        try f.remove(remote, "cargo.toml")
+        try f.put(remote, "edited.txt", "remote edit")
+        try f.session(folder: "reset-project", profile: "reset-profile", local: local) { engine in
+            try rejects("stale case-only baseline") { _ = try engine.preview() }
+            try engine.resetHistory()
+            try require(try engine.store.load().baseline.isEmpty)
+            try require(engine.files.payload == (0, 0), "reset transferred file payload")
+        }
+        try f.session(folder: "reset-project", profile: "other-profile", local: local) { engine in
+            try require(try engine.store.load().baseline["cargo.toml"] != nil)
+        }
+        try f.session(folder: "reset-project", profile: "reset-profile", local: local) { engine in
+            let plan = try engine.preview()
+            try require(plan.rows.first { $0.path == "Cargo.toml" }?.action == .upload)
+            try require(plan.rows.first { $0.path == "unchanged.txt" }?.action == .identical)
+            try require(plan.rows.first { $0.path == "edited.txt" }?.action == .conflict)
+            try require(plan.rows.first { $0.path == "server-only" }?.action == .remoteOnly)
+            try require(plan.rows.allSatisfy { $0.baseline == nil })
+            try require(try f.read(local, "Cargo.toml") == Data("manifest".utf8))
+            try require(try f.read(remote, "edited.txt") == Data("remote edit".utf8))
+            try require(try f.read(remote, "server-only") == Data("keep".utf8))
+            try require(!f.exists(remote, "Cargo.toml"))
+            try f.put(remote, "cargo.toml", "real collision")
+            try engine.resetHistory()
+            try rejects("real collision after reset") { _ = try engine.preview() }
+        }
+        print("PASS scoped history reset, stale case-only baseline, first-sync conflict protection and genuine collision rejection")
     }
 
     static func verification(_ f: Fixture) throws {

@@ -92,6 +92,24 @@ final class SyncStore {
         }
     }
 
+    // Clear only this endpoint's history under the existing workspace lease.
+    // A journal must never be discarded, even if it cannot be decoded.
+    func resetHistory() throws {
+        let fm = FileManager.default
+        guard !(try fm.contentsOfDirectory(atPath: directory.path)).contains(journal.lastPathComponent) else {
+            throw SyncFailure("Recover the interrupted transfer before resetting sync history.")
+        }
+        let retired = directory.deletingLastPathComponent()
+            .appendingPathComponent(".reset-" + UUID().uuidString, isDirectory: true)
+        // Rename on the same filesystem so a crash cannot leave a partly reset baseline.
+        guard rename(directory.path, retired.path) == 0 else {
+            throw SyncFailure("Cannot reset sync history. No project files were changed.")
+        }
+        shards.removeAll()
+        defer { try? fm.removeItem(at: retired) }
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
     func begin(_ tx: SyncTransaction) throws {
         try JSONEncoder().encode(tx).write(to: journal, options: .atomic)
     }
@@ -119,6 +137,11 @@ struct SyncEngine {
 
     func preview() throws -> SyncPlan {
         try SyncManifest(files: files, policy: policy, report: report).preview(scope: store.scope, state: store.load())
+    }
+
+    func resetHistory() throws {
+        try files.checkCancellation()
+        try store.resetHistory()
     }
 
     func apply(_ approved: SyncPlan, choices: Set<String>) throws -> SyncResult {
