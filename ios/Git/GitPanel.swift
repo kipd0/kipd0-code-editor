@@ -35,7 +35,8 @@ struct GitPanel: View {
                     if let snapshot {
                         if snapshot.initialized {
                             NavigationLink("Commit History") {
-                                GitHistoryView(workspace: workspace, project: project, branches: snapshot.branches)
+                                GitHistoryView(workspace: workspace, project: project, branches: snapshot.branches,
+                                               trackingBranches: snapshot.trackingBranches)
                             }
                             changes(snapshot)
                             branches(snapshot)
@@ -168,8 +169,9 @@ struct GitPanel: View {
             Button("Set Origin URL") { edit(.origin(login.url), "Updated origin.") }
                 .disabled(login.url.isEmpty || login.url == state.origin)
             Group {
-                Button("Pull · Fast-forward Only") { edit(.sync(false, login), "Pull complete.") }
-                Button("Push Current Branch") { edit(.sync(true, login), "Push complete.") }
+                Button("Fetch Current Branch") { edit(.transfer(.fetch, login), "Fetch complete. See the origin branch in Commit History.") }
+                Button("Pull · Fast-forward Only") { edit(.transfer(.pull, login), "Pull complete.") }
+                Button("Push Current Branch") { edit(.transfer(.push, login), "Push complete.") }
             }.disabled(state.origin.isEmpty || state.origin != login.url || state.branches.isEmpty)
         }
     }
@@ -184,7 +186,7 @@ struct GitPanel: View {
     @MainActor private func edit(_ change: GitEdit, _ success: String) {
         guard let project = selection.project else { return }
         let transfer: Bool
-        if case .sync = change { transfer = true } else { transfer = false }
+        if case .transfer = change { transfer = true } else { transfer = false }
         run(transfer: transfer) {
             let root = try await workspace.gitProjectURL(project)
             try await git.apply(change, at: root)
@@ -210,10 +212,11 @@ private struct GitHistoryView: View {
     let workspace: Workspace
     let project: String
     let branches: [GitEntry]
+    let trackingBranches: [GitEntry]
 
     private struct Request: Equatable {
         var id = UUID()
-        var branch = ""
+        var target = GitHistoryTarget.head
         var offset = 0
         var tip = ""
     }
@@ -227,9 +230,12 @@ private struct GitHistoryView: View {
     var body: some View {
         let current = request
         List {
-            Picker("Branch", selection: Binding(get: { request.branch }, set: { reload($0) })) {
-                Text("Current HEAD").tag("")
-                ForEach(branches) { Text(verbatim: $0.path).tag($0.path) }
+            Picker("Branch", selection: Binding(get: { request.target }, set: { reload($0) })) {
+                Text("Current HEAD").tag(GitHistoryTarget.head)
+                ForEach(branches) { Text(verbatim: $0.path).tag(GitHistoryTarget.local($0.path)) }
+                ForEach(trackingBranches) { branch in
+                    Text("\(branch.path) (fetched)").tag(GitHistoryTarget.tracking(branch.path))
+                }
             }
             ForEach(commits) { commit in
                 NavigationLink {
@@ -258,39 +264,39 @@ private struct GitHistoryView: View {
                 ProgressView("Reading local commits…")
             } else if let failure {
                 Text(failure).foregroundStyle(.secondary)
-                Button("Retry") { load(request.branch, offset: request.offset, tip: request.tip) }
+                Button("Retry") { load(request.target, offset: request.offset, tip: request.tip) }
             } else if commits.isEmpty {
                 Text("No commits yet.").foregroundStyle(.secondary)
             } else if more {
                 if commits.count < Int(WG_HISTORY_LIMIT), let tip = commits.first?.id {
-                    Button("Load More Commits") { load(request.branch, offset: commits.count, tip: tip) }
+                    Button("Load More Commits") { load(request.target, offset: commits.count, tip: tip) }
                 } else {
                     Text("Showing the first \(Int(WG_HISTORY_LIMIT)) commits.").foregroundStyle(.secondary)
                 }
             }
         }
         .navigationTitle("Commit History").navigationBarTitleDisplayMode(.inline)
-        .toolbar { Button("Refresh") { reload(request.branch) }.disabled(loading) }
+        .toolbar { Button("Refresh") { reload(request.target) }.disabled(loading) }
         .task(id: current) { await read(current) }
     }
 
-    private func reload(_ branch: String) {
+    private func reload(_ target: GitHistoryTarget) {
         commits = []
         more = false
-        load(branch, offset: 0, tip: "")
+        load(target, offset: 0, tip: "")
     }
 
-    private func load(_ branch: String, offset: Int, tip: String) {
+    private func load(_ target: GitHistoryTarget, offset: Int, tip: String) {
         failure = nil
         loading = true
-        request = Request(branch: branch, offset: offset, tip: tip)
+        request = Request(target: target, offset: offset, tip: tip)
     }
 
     @MainActor private func read(_ current: Request) async {
         guard loading, request == current else { return }
         do {
             let root = try await workspace.gitProjectURL(project)
-            let page = try await GitService.shared.history(root, branch: current.branch, tip: current.tip, offset: current.offset)
+            let page = try await GitService.shared.history(root, target: current.target, tip: current.tip, offset: current.offset)
             guard !Task.isCancelled, request == current else { return }
             commits.append(contentsOf: page.commits)
             more = page.more

@@ -42,6 +42,10 @@ struct GitHistoryPage {
     var more = false
 }
 
+enum GitHistoryTarget: Hashable {
+    case head, local(String), tracking(String)
+}
+
 private final class HistoryRows { var commits: [GitCommit] = [] }
 
 private func boundedGitText(_ bytes: UnsafePointer<CChar>?, limit: Int) -> String {
@@ -64,6 +68,7 @@ struct GitSnapshot {
     var initialized = false
     var changes: [GitEntry] = []
     var branches: [GitEntry] = []
+    var trackingBranches: [GitEntry] = []
     var origin = ""
 }
 
@@ -135,8 +140,10 @@ private func checkGit(_ result: Int32) throws {
 
 enum GitEdit {
     case initialize, stage(String, Bool), commit(String, String, String)
-    case branch(String, Bool), origin(String), sync(Bool, GitLogin)
+    case branch(String, Bool), origin(String), transfer(GitTransfer, GitLogin)
 }
+
+enum GitTransfer { case fetch, pull, push }
 
 actor GitService {
     static let shared = GitService()
@@ -184,11 +191,13 @@ actor GitService {
     func snapshot(_ url: URL) throws -> GitSnapshot {
         guard FileManager.default.fileExists(atPath: url.appendingPathComponent(".git").path) else { return GitSnapshot() }
         return try repository(url) { repo in
-            let changes = Rows(), branches = Rows(), origin = Rows()
+            let changes = Rows(), branches = Rows(), tracking = Rows(), origin = Rows()
             try checkGit(wg_status(repo, collect, Unmanaged.passUnretained(changes).toOpaque()))
             try checkGit(wg_branches(repo, collect, Unmanaged.passUnretained(branches).toOpaque()))
+            try checkGit(wg_tracking_branches(repo, collect, Unmanaged.passUnretained(tracking).toOpaque()))
             try checkGit(wg_origin(repo, collect, Unmanaged.passUnretained(origin).toOpaque()))
             return GitSnapshot(initialized: true, changes: changes.entries, branches: branches.entries,
+                               trackingBranches: tracking.entries,
                                origin: origin.entries.first?.path ?? "")
         }
     }
@@ -201,14 +210,21 @@ actor GitService {
         }
     }
 
-    func history(_ url: URL, branch: String, tip: String, offset: Int) throws -> GitHistoryPage {
+    func history(_ url: URL, target: GitHistoryTarget, tip: String, offset: Int) throws -> GitHistoryPage {
         try Task.checkCancellation()
+        let branch: String
+        let tracking: Int32
+        switch target {
+        case .head: (branch, tracking) = ("", 0)
+        case let .local(name): (branch, tracking) = (name, 0)
+        case let .tracking(name): (branch, tracking) = (name, 1)
+        }
         return try repository(url, reading: true) { repo in
             let rows = HistoryRows()
             var more: Int32 = 0
             let rc = branch.withCString { name in
                 tip.withCString { anchor in
-                    wg_history(repo, branch.isEmpty ? nil : name, tip.isEmpty ? nil : anchor, offset,
+                    wg_history(repo, branch.isEmpty ? nil : name, tracking, tip.isEmpty ? nil : anchor, offset,
                                min(Int(WG_HISTORY_PAGE), Int(WG_HISTORY_LIMIT) - offset), collectCommit,
                                Unmanaged.passUnretained(rows).toOpaque(), &more)
                 }
@@ -230,7 +246,14 @@ actor GitService {
             case let .origin(url):
                 try GitLogin(url: url).validate()
                 try checkGit(wg_set_origin(repo, url))
-            case let .sync(push, login): try login.connect { wg_sync(repo, push ? 1 : 0, &$0) }
+            case let .transfer(operation, login):
+                let action: Int32
+                switch operation {
+                case .fetch: action = Int32(WG_FETCH)
+                case .pull: action = Int32(WG_PULL)
+                case .push: action = Int32(WG_PUSH)
+                }
+                try login.connect { wg_sync(repo, action, &$0) }
             }
         }
     }

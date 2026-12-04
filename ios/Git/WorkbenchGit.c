@@ -90,7 +90,20 @@ int wg_branches(git_repository *repo, WGRow row, void *ctx) {
     return rc == GIT_ITEROVER ? 0 : rc;
 }
 
-int wg_history(git_repository *repo, const char *branch, const char *tip, size_t offset,
+int wg_tracking_branches(git_repository *repo, WGRow row, void *ctx) {
+    git_reference *ref = NULL;
+    git_reference_iterator *it = NULL;
+    int rc = git_reference_iterator_glob_new(&it, repo, "refs/remotes/origin/*");
+    if (rc < 0) return rc;
+    while ((rc = git_reference_next(&ref, it)) == 0) {
+        if (git_reference_type(ref) == GIT_REFERENCE_DIRECT) row(ctx, git_reference_shorthand(ref), 0);
+        git_reference_free(ref);
+    }
+    git_reference_iterator_free(it);
+    return rc == GIT_ITEROVER ? 0 : rc;
+}
+
+int wg_history(git_repository *repo, const char *branch, int tracking, const char *tip, size_t offset,
                size_t limit, WGCommitRow row, void *ctx, int *more) {
     if (!limit || limit > WG_HISTORY_PAGE || offset >= WG_HISTORY_LIMIT ||
         limit > WG_HISTORY_LIMIT - offset || (offset && !tip))
@@ -106,7 +119,7 @@ int wg_history(git_repository *repo, const char *branch, const char *tip, size_t
         TRY(git_oid_fromstr(&start, tip));
     } else {
         if (branch) {
-            TRY(git_branch_lookup(&ref, repo, branch, GIT_BRANCH_LOCAL));
+            TRY(git_branch_lookup(&ref, repo, branch, tracking ? GIT_BRANCH_REMOTE : GIT_BRANCH_LOCAL));
         } else {
             rc = git_repository_head(&ref, repo);
             if (rc == GIT_EUNBORNBRANCH) return 0;
@@ -396,7 +409,7 @@ int wg_clone(const char *path, WGConnection *c) {
     return network_result(rc, c);
 }
 
-int wg_sync(git_repository *repo, int push, WGConnection *c) {
+int wg_sync(git_repository *repo, int action, WGConnection *c) {
     git_remote *remote = NULL;
     git_reference *head = NULL, *tip = NULL;
     git_object *target = NULL;
@@ -404,6 +417,8 @@ int wg_sync(git_repository *repo, int push, WGConnection *c) {
     char *spec = NULL, *tracking = NULL;
     git_oid local;
     int rc;
+    if (action != WG_PULL && action != WG_PUSH && action != WG_FETCH) return fail("Invalid Git transfer.");
+    int push = action == WG_PUSH;
     TRY(endpoint(c->url));
     TRY(idle(repo));
     TRY(git_repository_head(&head, repo));
@@ -424,7 +439,15 @@ int wg_sync(git_repository *repo, int push, WGConnection *c) {
         rc = network_result(git_remote_push(remote, &specs, &opts), c);
         goto done;
     }
-    TRY(clean(repo));
+    if (action == WG_PULL) TRY(clean(repo));
+    rc = git_reference_lookup(&tip, repo, tracking);
+    if (rc == 0 && git_reference_type(tip) != GIT_REFERENCE_DIRECT) {
+        rc = fail("Symbolic remote-tracking reference refused.");
+        goto done;
+    }
+    if (rc < 0 && rc != GIT_ENOTFOUND) goto done;
+    git_reference_free(tip);
+    tip = NULL;
     git_fetch_options opts = GIT_FETCH_OPTIONS_INIT;
     opts.callbacks = callbacks(c);
     opts.follow_redirects = GIT_REMOTE_REDIRECT_NONE;
@@ -437,10 +460,11 @@ int wg_sync(git_repository *repo, int push, WGConnection *c) {
     while (i < count && strcmp(heads[i]->name, ref)) ++i;
     if (i == count) { rc = fail("The remote branch no longer exists."); goto done; }
     TRY(git_reference_lookup(&tip, repo, tracking));
-    if (!git_oid_equal(git_reference_target(tip), &heads[i]->oid)) {
-        rc = fail("Remote-tracking branch changed. Retry pull.");
+    if (git_reference_type(tip) != GIT_REFERENCE_DIRECT || !git_oid_equal(git_reference_target(tip), &heads[i]->oid)) {
+        rc = fail("Remote-tracking branch changed. Retry the transfer.");
         goto done;
     }
+    if (action == WG_FETCH) goto done;
     TRY(git_reference_peel(&target, tip, GIT_OBJECT_COMMIT));
     TRY(git_transaction_new(&tx, repo));
     TRY(git_transaction_lock_ref(tx, "HEAD"));

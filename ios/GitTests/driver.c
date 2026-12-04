@@ -34,18 +34,21 @@ int main(int argc, char **argv) {
         else if (!strcmp(cmd, "commit")) rc = wg_commit(repo, "Test", "test@example.invalid", arg);
         else if (!strcmp(cmd, "status")) rc = wg_status(repo, print, NULL);
         else if (!strcmp(cmd, "branches")) rc = wg_branches(repo, print, NULL);
-        else if (!strcmp(cmd, "history")) {
+        else if (!strcmp(cmd, "tracking")) rc = wg_tracking_branches(repo, print, NULL);
+        else if (!strcmp(cmd, "history") || !strcmp(cmd, "tracking-history")) {
             size_t limit = argc > 4 ? strtoul(argv[4], NULL, 10) : WG_HISTORY_PAGE;
             const char *tip = argc > 5 ? argv[5] : NULL;
             size_t offset = argc > 6 ? strtoul(argv[6], NULL, 10) : 0;
             int more = 0;
-            rc = wg_history(repo, *arg ? arg : NULL, tip, offset, limit, print_commit, NULL, &more);
+            rc = wg_history(repo, *arg ? arg : NULL, !strcmp(cmd, "tracking-history"), tip, offset, limit, print_commit, NULL, &more);
             if (rc == 0 && more) puts("more");
         }
         else if (!strcmp(cmd, "origin")) rc = wg_set_origin(repo, arg);
         else if (!strcmp(cmd, "diff") || !strcmp(cmd, "cached")) rc = wg_diff(repo, arg, !strcmp(cmd, "cached"), print, NULL);
         else if (!strcmp(cmd, "create") || !strcmp(cmd, "switch")) rc = wg_branch(repo, arg, !strcmp(cmd, "create"));
-        else if (!strcmp(cmd, "push") || !strcmp(cmd, "pull")) rc = wg_sync(repo, !strcmp(cmd, "push"), &connection);
+        else if (!strcmp(cmd, "push")) rc = wg_sync(repo, WG_PUSH, &connection);
+        else if (!strcmp(cmd, "pull")) rc = wg_sync(repo, WG_PULL, &connection);
+        else if (!strcmp(cmd, "fetch")) rc = wg_sync(repo, WG_FETCH, &connection);
         else return 2;
     }
     if (rc < 0) fprintf(stderr, "%s\n", wg_error());

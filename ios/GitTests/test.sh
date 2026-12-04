@@ -60,6 +60,25 @@ test "$(B history '' 1 | tail -n 1)" = more
 test "$(B history '' 1 "$second" 1)" = "$(A history)"
 B push "$remote"
 touch "$a/untracked"
+printf 'local staged content\n' > "$a/[file].txt"
+A stage '[file].txt'
+printf 'newer unstaged content\n' > "$a/[file].txt"
+local_status=$(A status)
+cached=$(A cached '[file].txt')
+A fetch "$remote"
+test "$(A status)" = "$local_status"
+test "$(A cached '[file].txt')" = "$cached"
+test "$(git -C "$a" rev-parse HEAD)" = "$first"
+test "$(cat "$a/[file].txt")" = 'newer unstaged content'
+test -f "$a/untracked"
+test "$(A tracking)" = '0 origin/main'
+test "$(A tracking-history origin/main)" = "$(B history)"
+git -C "$a" symbolic-ref refs/remotes/origin/main refs/heads/main
+reject A fetch "$remote"
+test "$(git -C "$a" rev-parse HEAD)" = "$first"
+git -C "$a" update-ref --no-deref -d refs/remotes/origin/main
+A unstage '[file].txt'
+git -C "$a" restore '[file].txt'
 reject A pull "$remote"
 test -f "$a/untracked"
 rm "$a/untracked"
