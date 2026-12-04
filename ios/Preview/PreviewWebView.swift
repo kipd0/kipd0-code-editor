@@ -56,6 +56,7 @@ struct PreviewWebView: UIViewRepresentable {
         private var activeProject: String?
         private var loadedRevision: UUID?
         private var navigation: WKNavigation?
+        private var svgDocumentURL: URL?
         private var buffers: [[String]: String] = [:]
         private var requests: [ObjectIdentifier: Task<Void, Never>] = [:]
         private var logBatch: [PreviewLog] = []
@@ -86,7 +87,11 @@ struct PreviewWebView: UIViewRepresentable {
               {"trigger":{"url-filter":"^blob:"},"action":{"type":"ignore-previous-rules"}}
             ]
             """
-            WKContentRuleListStore.default().compileContentRuleList(
+            guard let ruleStore = WKContentRuleListStore.default() else {
+                preparation = .failure(.protection)
+                return
+            }
+            ruleStore.compileContentRuleList(
                 forIdentifier: "kipd-preview-offline-v1", encodedContentRuleList: rules
             ) { [weak self, weak web] list, _ in
                 Task { @MainActor in
@@ -128,6 +133,7 @@ struct PreviewWebView: UIViewRepresentable {
                     report(.failed(PreviewError.path.localizedDescription))
                     return
                 }
+                svgDocumentURL = entry.path.last.map(PreviewKind.isSVG) == true ? url : nil
                 report(.loading)
                 navigation = web.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
             }
@@ -159,6 +165,7 @@ struct PreviewWebView: UIViewRepresentable {
                 return
             }
             let requestHost = host
+            let displaysSVG = url == svgDocumentURL
             let fullPath = [project] + path
             let text = buffers[fullPath]
             let key = ObjectIdentifier(urlSchemeTask)
@@ -166,10 +173,12 @@ struct PreviewWebView: UIViewRepresentable {
                 defer { requests[key] = nil }
                 do {
                     let saved = text == nil ? try await workspace.previewBytes(fullPath) : nil
-                    let data = try await PreviewResource.webData(saved, text: text, mime: mime)
-                    guard !Task.isCancelled, requestHost == host else { return }
+                    let data = try await PreviewResource.webData(saved, text: text, mime: mime, displaysSVG: displaysSVG)
+                    let responseType = displaysSVG ? "text/html" : mime
+                    try Task.checkCancellation()
+                    guard requestHost == host else { throw CancellationError() }
                     guard let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [
-                        "Content-Type": mime + (mime.hasPrefix("text/") ? "; charset=utf-8" : ""),
+                        "Content-Type": responseType + (responseType.hasPrefix("text/") ? "; charset=utf-8" : ""),
                         "Content-Security-Policy": PreviewResource.policy,
                         "X-Content-Type-Options": "nosniff",
                         "X-DNS-Prefetch-Control": "off",
@@ -179,7 +188,7 @@ struct PreviewWebView: UIViewRepresentable {
                     urlSchemeTask.didReceive(data)
                     urlSchemeTask.didFinish()
                 } catch {
-                    if !Task.isCancelled, requestHost == host { urlSchemeTask.didFailWithError(error) }
+                    if !Task.isCancelled { urlSchemeTask.didFailWithError(error) }
                 }
             }
         }
@@ -190,16 +199,14 @@ struct PreviewWebView: UIViewRepresentable {
             requests[ObjectIdentifier(urlSchemeTask)]?.cancel()
         }
 
-        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
             guard action.targetFrame?.isMainFrame == true,
                   let url = action.request.url, let path = PreviewResource.path(for: url, host: host),
-                  let filename = path.last, PreviewKind(filename: filename) == .web,
+                  let filename = path.last, PreviewKind(filename: filename) == .web || url == svgDocumentURL,
                   action.request.httpMethod == "GET" else {
-                decisionHandler(.cancel)
-                return
+                return .cancel
             }
-            decisionHandler(.allow)
+            return .allow
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {

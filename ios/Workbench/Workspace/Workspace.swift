@@ -67,7 +67,9 @@ final class Workspace: ObservableObject {
         for path in tabs where buffers[path]?.dirty == true { changed(path) }
     }
     private func changed(_ path: [String]) {
-        previewChanges.send(path)
+        if let filename = path.last, PreviewKind(filename: filename) != nil || PreviewResource.mimeType(filename) != nil {
+            previewChanges.send(path)
+        }
         scheduleJournal(path)
         autosaves[path]?.cancel()
         guard autosaveEnabled else { autosaves[path] = nil; return }

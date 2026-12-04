@@ -34,6 +34,7 @@ struct WorkbenchView: View {
     @GestureState private var resizing: CGFloat = 0
     @State private var previewPath: [String]?
     @State private var previewFullscreen = false
+    @State private var previewExplorer = false
     @State private var sidebar = true
     @State private var compactExplorer = true
     @State private var naming: Naming?
@@ -72,8 +73,27 @@ struct WorkbenchView: View {
 
     private func openPreview(_ path: [String]) {
         previewPath = path
+        previewExplorer = false
         compactExplorer = false
         if width == .compact || previewFullscreen { dismissKeyboard() }
+    }
+
+    private func closePreview() {
+        previewPath = nil
+        previewFullscreen = false
+        previewExplorer = false
+    }
+
+    private func toggleExplorer() {
+        if width == .compact {
+            if previewPath != nil { closePreview(); compactExplorer = true }
+            else { compactExplorer.toggle() }
+        } else if previewPath != nil {
+            previewFullscreen = false
+            previewExplorer.toggle()
+        } else {
+            sidebar.toggle()
+        }
     }
 
     private func dismissKeyboard() {
@@ -84,9 +104,7 @@ struct WorkbenchView: View {
         VStack(spacing: 0) {
             HStack {
                 if model.project != nil {
-                    Button {
-                        if width == .compact { compactExplorer.toggle() } else { sidebar.toggle() }
-                    } label: { Image(systemName: "sidebar.left") }.accessibilityLabel("Toggle explorer")
+                    Button(action: toggleExplorer) { Image(systemName: "sidebar.left") }.accessibilityLabel("Toggle explorer")
                 }
                 Image(systemName: "chevron.left.forwardslash.chevron.right").foregroundStyle(.tint)
                 Text(model.project.map { model.externalNames[$0] ?? $0 } ?? "kipd0").bold().lineLimit(1)
@@ -104,9 +122,7 @@ struct WorkbenchView: View {
                         Button("Local Commands") { console = true }
                         Button("Quick Open") { beginSearch("Quick Open") }.keyboardShortcut("p")
                         Button("Project Search") { beginSearch("Project Search") }.keyboardShortcut("f", modifiers: [.command, .shift])
-                        Button("Toggle Explorer") {
-                            if width == .compact { compactExplorer.toggle() } else { sidebar.toggle() }
-                        }.keyboardShortcut("b")
+                        Button("Toggle Explorer", action: toggleExplorer).keyboardShortcut("b")
                     } label: { Image(systemName: "magnifyingglass").accessibilityLabel("Workspace search") }
                 }
                 Button { settings = true } label: { Image(systemName: "gearshape") }.accessibilityLabel("Settings")
@@ -118,10 +134,7 @@ struct WorkbenchView: View {
         }
         .disabled(model.busy)
         .task { model.run { try await model.start() } }
-        .onChange(of: model.project) { _ in
-            previewPath = nil
-            previewFullscreen = false
-        }
+        .onChange(of: model.project) { _ in closePreview() }
         .onChange(of: phase) { phase in
             if phase == .active {
                 if model.project != nil { model.run { try await model.refreshOpenFiles() } }
@@ -157,13 +170,23 @@ struct WorkbenchView: View {
                     case let .create(parent, folder):
                         try await model.create(parent: parent, name: value, folder: folder)
                         compactExplorer = folder
-                    case let .rename(path): try await model.change(path, newName: value); selection = nil
+                        if !folder { previewExplorer = false }
+                    case let .rename(path):
+                        try await model.change(path, newName: value)
+                        if previewPath?.starts(with: path) == true { closePreview() }
+                        selection = nil
                     }
                 }
             }
         }
         .alert("Delete permanently?", isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }), presenting: deletion) { entry in
-            Button("Delete", role: .destructive) { leaving(model.tabs.filter { $0.starts(with: entry.path) }) { try await model.change(entry.path, newName: nil); selection = nil } }
+            Button("Delete", role: .destructive) {
+                leaving(model.tabs.filter { $0.starts(with: entry.path) }) {
+                    try await model.change(entry.path, newName: nil)
+                    if previewPath?.starts(with: entry.path) == true { closePreview() }
+                    selection = nil
+                }
+            }
             Button("Cancel", role: .cancel) {}
         } message: { Text($0.folder ? "Delete \($0.name) and all its contents?" : "Delete \($0.name)?") }
         .alert("Reload from disk?", isPresented: $discarding) {
@@ -187,14 +210,15 @@ struct WorkbenchView: View {
     private func projectWorkbench(_ project: String) -> some View {
         GeometryReader { geometry in
             let path = previewPath.flatMap { $0.first == project ? $0 : nil }
-            let canSplit = width != .compact && geometry.size.width >= 650
+            let canSplit = width != .compact
+            let overlayExplorer = path != nil && previewExplorer && geometry.size.width < 1000
             let full = path != nil && (previewFullscreen || !canSplit)
             let previewWidth = full ? geometry.size.width : geometry.size.width * 0.46
             HStack(spacing: 0) {
                 if width == .compact {
                     if compactExplorer { explorer(project) } else { editor }
                 } else {
-                    if sidebar && (path == nil || geometry.size.width >= 1000) {
+                    if path == nil ? sidebar : previewExplorer && !overlayExplorer {
                         explorer(project).frame(width: min(380, max(180, explorerWidth + resizing)))
                         Divider().frame(width: 10).contentShape(Rectangle())
                             .gesture(DragGesture(coordinateSpace: .global)
@@ -206,6 +230,10 @@ struct WorkbenchView: View {
                             }
                     }
                     editor
+                        .accessibilityHidden(overlayExplorer)
+                        .overlay {
+                            if overlayExplorer { explorer(project) }
+                        }
                 }
             }
             .padding(.trailing, path == nil || full ? 0 : previewWidth)
@@ -215,10 +243,7 @@ struct WorkbenchView: View {
                     PreviewPane(workspace: model, path: path, splitAvailable: canSplit, fullscreen: full) {
                         previewFullscreen.toggle()
                         if previewFullscreen { dismissKeyboard() }
-                    } close: {
-                        previewPath = nil
-                        previewFullscreen = false
-                    }
+                    } close: { closePreview() }
                     .id(path)
                     .frame(width: previewWidth)
                     .overlay(alignment: .leading) {
@@ -339,11 +364,15 @@ struct WorkbenchView: View {
                         Button {
                             if entry.folder {
                                 model.run { try await model.expand(entry.path); selection = entry }
+                            } else if PreviewKind.opensFromExplorer(entry.name) {
+                                selection = entry
+                                openPreview(entry.path)
                             } else {
                                 switchFile(to: entry.path) {
                                     try await model.load(entry.path)
                                     selection = entry
                                     compactExplorer = false
+                                    previewExplorer = false
                                 }
                             }
                         } label: {
@@ -415,8 +444,13 @@ struct WorkbenchView: View {
                     List(hits) { hit in
                         Button {
                             searchMode = nil
+                            if let filename = hit.path.last, PreviewKind.opensFromExplorer(filename) {
+                                openPreview(hit.path)
+                                return
+                            }
                             switchFile(to: hit.path) {
                                 try await model.load(hit.path)
+                                previewExplorer = false
                                 if let line = hit.line {
                                     let ns = model.text as NSString
                                     var offset = 0
@@ -560,7 +594,7 @@ struct WorkbenchView: View {
                 HStack {
                     Text(file.dropFirst().joined(separator: " / ")).font(.subheadline.monospaced()).lineLimit(1).truncationMode(.middle)
                     Spacer()
-                    if let filename = file.last, PreviewKind(filename: filename) == .web {
+                    if let filename = file.last, PreviewKind(filename: filename) != nil {
                         Button { openPreview(file) } label: {
                             Image(systemName: "eye").frame(minWidth: 32, minHeight: 44)
                         }.accessibilityLabel("Open Preview")

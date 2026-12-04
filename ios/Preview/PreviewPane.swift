@@ -14,6 +14,11 @@ struct PreviewPane: View {
     @State private var error: String?
     @State private var showConsole = false
     @State private var logs: [PreviewLog] = []
+    @State private var document: PreviewDocument?
+
+    private var filename: String { path.last ?? "" }
+    private var kind: PreviewKind? { PreviewKind(filename: filename) }
+    private var usesWebView: Bool { kind == .web || PreviewKind.isSVG(filename) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -21,9 +26,11 @@ struct PreviewPane: View {
                 Text(path.last ?? "Preview").font(.subheadline.monospaced()).lineLimit(1)
                     .accessibilityIdentifier("preview.filename")
                 Spacer(minLength: 0)
-                Button { showConsole.toggle() } label: {
-                    Image(systemName: showConsole ? "terminal.fill" : "terminal")
-                }.accessibilityLabel(showConsole ? "Hide JavaScript Console" : "Show JavaScript Console")
+                if kind == .web {
+                    Button { showConsole.toggle() } label: {
+                        Image(systemName: showConsole ? "terminal.fill" : "terminal")
+                    }.accessibilityLabel(showConsole ? "Hide JavaScript Console" : "Show JavaScript Console")
+                }
                 Button { refresh() } label: { Image(systemName: "arrow.clockwise") }
                     .accessibilityLabel("Refresh Preview")
                 if splitAvailable {
@@ -37,29 +44,37 @@ struct PreviewPane: View {
             .padding(.horizontal, 8)
             .background(.bar)
             Divider()
-            PreviewWebView(workspace: workspace, path: path, revision: revision, report: receive)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .accessibilityHidden(loading || error != nil)
-                .overlay {
-                    if let error {
-                        VStack(spacing: 12) {
-                            Text(error).multilineTextAlignment(.center)
-                            Button("Refresh Preview") { refresh() }.buttonStyle(.bordered)
-                        }
-                        .padding()
+            Group {
+                if usesWebView {
+                    PreviewWebView(workspace: workspace, path: path, revision: revision, report: receive)
+                } else if let document {
+                    PreviewDocumentView(document: document, filename: filename).id(revision)
+                } else {
+                    Color(uiColor: .systemBackground)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityHidden(loading || error != nil)
+            .overlay {
+                if let error {
+                    VStack(spacing: 12) {
+                        Text(error).multilineTextAlignment(.center)
+                        Button("Refresh Preview") { refresh() }.buttonStyle(.bordered)
+                    }
+                    .padding()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(uiColor: .systemBackground))
+                } else if loading {
+                    ProgressView("Loading Preview")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(Color(uiColor: .systemBackground))
-                    } else if loading {
-                        ProgressView("Loading Preview")
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(Color(uiColor: .systemBackground))
-                    }
                 }
-            if showConsole { console }
+            }
+            if kind == .web && showConsole { console }
         }
         .background(Color(uiColor: .systemBackground))
         .onReceive(workspace.previewChanges) { changed in
-            if changed.first == path.first { edit = UUID() }
+            if changed == path || (kind == .web && changed.first == path.first) { edit = UUID() }
         }
         .task(id: edit) {
             guard edit != nil else { return }
@@ -67,6 +82,25 @@ struct PreviewPane: View {
                 try await Task.sleep(nanoseconds: 450_000_000)
                 refresh()
             } catch {}
+        }
+        .task(id: revision) {
+            guard !usesWebView, let kind else { return }
+            loading = true
+            error = nil
+            document = nil
+            do {
+                let buffer = workspace.buffers[path]
+                let text = buffer?.dirty == true ? buffer?.text : nil
+                let saved = text == nil ? try await workspace.previewBytes(path) : nil
+                let rendered = try await PreviewDocument.open(kind: kind, saved: saved, text: text)
+                try Task.checkCancellation()
+                document = rendered
+                loading = false
+            } catch {
+                guard !Task.isCancelled else { return }
+                loading = false
+                self.error = error.localizedDescription
+            }
         }
     }
 
@@ -126,10 +160,10 @@ struct PreviewPane: View {
     }
 }
 
-private struct PreviewToolbarButton: ButtonStyle {
+struct PreviewToolbarButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .frame(minWidth: 40, minHeight: 44)
+            .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
             .opacity(configuration.isPressed ? 0.55 : 1)
     }

@@ -2,7 +2,7 @@ import Foundation
 
 @main
 struct PreviewResourceTests {
-    static func main() throws {
+    static func main() async throws {
         let host = "fixture"
         func path(_ value: String) -> [String]? {
             guard let url = URL(string: value) else { return nil }
@@ -23,8 +23,13 @@ struct PreviewResourceTests {
         }
         precondition(PreviewResource.mimeType("foo.MJS") == "text/javascript")
         precondition(PreviewResource.mimeType("id_rsa") == nil)
-        precondition(PreviewKind(filename: "fig.SVG")?.opensFromExplorer == true)
-        precondition(PreviewKind(filename: "site.html")?.opensFromExplorer == false)
+        precondition(PreviewKind.isSVG("fig.SVG"))
+        precondition(!PreviewKind.opensFromExplorer("fig.SVG"))
+        precondition(PreviewKind.opensFromExplorer("fig.png"))
+        precondition(PreviewKind.opensFromExplorer("report.PDF"))
+        precondition(PreviewKind(filename: "journal.md") == .markdown)
+        precondition(PreviewKind(filename: "settings.json") == .json)
+        precondition(!PreviewKind.opensFromExplorer("site.html"))
 
         let fm = FileManager.default
         let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -58,10 +63,17 @@ struct PreviewResourceTests {
             preconditionFailure("Oversize file accepted")
         } catch PreviewError.size {}
 
-        let html = try PreviewResource.html(Data("\u{FEFF}<!doctype html><script>console.log(42)</script>".utf8))
+        let svg = Data("<svg xmlns='http://www.w3.org/2000/svg'><script>test()</script></svg>".utf8)
+        let wrappedSVG = try await PreviewResource.webData(svg, text: nil, mime: "image/svg+xml", displaysSVG: true)
+        let svgPage = String(decoding: wrappedSVG, as: UTF8.self)
+        precondition(svgPage.contains("data:image/svg+xml;base64,\(svg.base64EncodedString())"))
+        precondition(!svgPage.contains("<script>"))
+        let html = try await PreviewResource.webData(Data("stale".utf8),
+            text: "\u{FEFF}<!doctype html><script>console.log(42)</script>", mime: "text/html")
         let content = String(decoding: html, as: UTF8.self)
         precondition(content.hasPrefix("<!doctype html>"))
         precondition(content.contains(PreviewResource.policy))
+        precondition(!content.contains("stale"))
         precondition(content.range(of: "Content-Security-Policy")!.lowerBound < content.range(of: "<script>")!.lowerBound)
         do {
             _ = try PreviewResource.html(Data([0xff]))

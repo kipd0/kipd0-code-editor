@@ -13,7 +13,8 @@
 - [x] Build 06 — remote build implementation and local OpenSSH integration tests.
 - [x] Build 06 — owner-approved working checkpoint; all 16 essential physical iPad checks reported PASS; independent IPA and deterministic SSH/sync/build, Git and storage CI checks passed.
 - [ ] Build 06 — full macOS CI acceptance pending; prior simulator autosave-switch timeout remains unresolved (see handoff).
-- [ ] Build 07 — Preview implementation in progress.
+- [x] Build 07 — Preview implementation and host checks.
+- [ ] Build 07 — Apple CI, independent IPA and physical device acceptance pending.
 - [ ] Builds 08–10 deferred
 
 ## Implemented
@@ -353,3 +354,12 @@ HTML files now open in a dedicated, nonpersistent WebKit view. Project-relative 
 The view waits for offline content rules before loading. The document policy restricts asset loading and disallows connection APIs, forms, frames and other active embeds. External navigation and new windows are denied. The sole preview message handler accepts bounded console text and provides no commands, credential access or file operations.
 
 Linux Swift resource tests, Node console checks, Swift source parsing, property-list lint and `git diff --check` passed. Node exercises formatting, all log levels, error/rejection reporting, message bounds, throttling and default viewport insertion using a mock message handler. Native WebKit, layouts and isolation still require Apple verification. Markdown, JSON, image and PDF app views and the device instructions follow.
+
+
+### File formats and device handoff
+
+The eye action also previews native Markdown and formatted JSON, plus passive SVG. Raster images and PDFs open from Explorer or Quick Open. ImageIO provides bounded raster decoding and Core Graphics draws the selected PDF page. The editor still opens SVG source and the existing JSON formatter preserves token spelling. No runtime dependencies were added. Preview implementation files are under `ios/Preview/`, with workbench selection and debounced edits in `ios/Workbench/`. `ios/PreviewTests/` contains the host resource and console checks. Full CI retains the existing storage, Git, simulator and OpenSSH suites. The independent IPA workflow includes this branch.
+
+**Local verification.** Linux Swift 6.1.2 passed `swiftc ios/Preview/PreviewResource.swift ios/PreviewTests/Resources.swift -o /tmp/kipd0-preview-tests && /tmp/kipd0-preview-tests`, including the passive SVG wrapper and dirty-buffer rendering. `node ios/PreviewTests/console.cjs` passed. In headless Chromium, a loopback fixture using the generated document and production console script applied relative CSS and JS, loaded SVG, logged an uncaught error and rejection, inserted a responsive viewport, and made zero requests to a second loopback origin during the blocked-resource checks. The smoke test substituted HTTP origins for the app custom scheme. The passive SVG rendered with its script inactive in that test. All Swift source parsed, the Xcode project and Info.plist passed property-list lint, and `git diff --check` passed. Linux could not build or exercise the UIKit/WebKit integration, ImageIO, Core Graphics, simulator, physical hardware or the Apple-coordinated storage executable. The prior simulator autosave-switch failure remains open.
+
+**Acceptance pending.** The final push queues full CI and the independent device IPA. The owner will sign and install the artifact for the final SHA, verify offline relative assets and credential/SSH isolation on physical iPad, and record the six checklist outcomes. iPad, iPhone, VoiceOver, Files providers, ES modules and hardware performance are NOT TESTED for this milestone. Keep the Build 06 IPA as the last verified device artifact until the Build 07 artifact and device tests succeed. [Device checklist and supported formats](docs/Preview.md#physical-ipad-acceptance) · [Full CI](https://github.com/kipd0/kipd0-code-editor/actions/workflows/ios.yml?query=branch%3Amilestone-7-preview) · [Independent device IPA](https://github.com/kipd0/kipd0-code-editor/actions/workflows/ipa-only.yml?query=branch%3Amilestone-7-preview)

@@ -10,6 +10,10 @@ enum PreviewError: String, LocalizedError {
     case read = "The preview file is missing, unavailable, or not a regular file."
     case size = "Preview files are limited to 8 MiB each."
     case encoding = "HTML preview requires UTF-8 source."
+    case textEncoding = "Preview requires UTF-8 text."
+    case textSize = "Markdown and JSON previews are limited to 2 MiB of UTF-8 text."
+    case image = "The image is damaged or uses an unsupported encoding."
+    case pdf = "This PDF is empty, damaged, or password-protected."
     case protection = "The offline preview protections could not start."
 
     var errorDescription: String? { rawValue }
@@ -30,7 +34,14 @@ enum PreviewKind {
         }
     }
 
-    var opensFromExplorer: Bool { self == .image || self == .pdf }
+    static func opensFromExplorer(_ filename: String) -> Bool {
+        guard let kind = Self(filename: filename) else { return false }
+        return kind == .pdf || (kind == .image && !isSVG(filename))
+    }
+
+    static func isSVG(_ filename: String) -> Bool {
+        (filename as NSString).pathExtension.lowercased() == "svg"
+    }
 }
 
 enum PreviewResource {
@@ -123,7 +134,7 @@ enum PreviewResource {
     default-src 'none'; script-src kipd-preview: 'unsafe-inline' 'unsafe-eval';     style-src kipd-preview: 'unsafe-inline'; img-src kipd-preview: data: blob:;     font-src kipd-preview: data:; base-uri 'none'; form-action 'none'
     """
 
-    static func webData(_ saved: Data?, text: String?, mime: String) async throws -> Data {
+    static func webData(_ saved: Data?, text: String?, mime: String, displaysSVG: Bool = false) async throws -> Data {
         let data: Data
         if let text {
             guard text.utf8.count <= limit else { throw PreviewError.size }
@@ -133,6 +144,7 @@ enum PreviewResource {
         } else {
             throw PreviewError.read
         }
+        if displaysSVG { return svgDocument(data) }
         return mime == "text/html" ? try html(data) : data
     }
 
@@ -142,7 +154,16 @@ enum PreviewResource {
         return document(source)
     }
 
-    static func document(_ source: String) -> Data {
+    static func svgDocument(_ data: Data) -> Data {
+        document("""
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <style>body { margin: 0; display: grid; min-height: 100vh; place-items: center; }
+        img { max-width: 100%; max-height: 100vh; }</style>
+        <img alt="SVG image" onerror="this.alt='Unable to render this SVG'" src="data:image/svg+xml;base64,\(data.base64EncodedString())">
+        """)
+    }
+
+    private static func document(_ source: String) -> Data {
         Data("""
         <!doctype html>
         <meta charset="utf-8">
