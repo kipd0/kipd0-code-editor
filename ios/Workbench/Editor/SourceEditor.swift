@@ -194,8 +194,30 @@ struct SourceEditor: UIViewRepresentable {
         }
 
         @objc private func command(_ notification: Notification) {
-            guard parent.primary, let view = editor, view.markedTextRange == nil else { return }
+            guard parent.primary, let view = editor else { return }
+            if let change = notification.object as? LiteralReplacement {
+                guard view.markedTextRange == nil, view.text.utf8.elementsEqual(change.original.utf8) else {
+                    parent.notify("The source or text composition changed. Review the replacement again.")
+                    return
+                }
+                (view as? NumberedEditor)?.setFold(nil)
+                extraSelections.removeAll()
+                let manager = view.undoManager
+                manager?.beginUndoGrouping()
+                replace(view, NSRange(location: 0, length: view.textStorage.length), change.text,
+                        caret: min(view.selectedRange.location, change.text.utf16.count))
+                manager?.endUndoGrouping()
+                manager?.setActionName("Replace All")
+                return
+            }
+            guard view.markedTextRange == nil else { return }
             switch notification.object as? String {
+            case "Undo":
+                if let manager = view.undoManager, manager.canUndo { manager.undo() }
+                else { parent.notify("No editor changes to undo.") }
+            case "Redo":
+                if let manager = view.undoManager, manager.canRedo { manager.redo() }
+                else { parent.notify("No editor changes to redo.") }
             case "Format JSON":
                 do {
                     let formatted = try CodeLex.formatJSON(view.text)
@@ -284,7 +306,8 @@ struct SourceEditor: UIViewRepresentable {
             inserting = true
             defer { inserting = false }
             view.selectedRange = range
-            view.insertText(value)
+            if value.isEmpty && range.length > 0 { view.deleteBackward() }
+            else { view.insertText(value) }
             if let caret { view.selectedRange = NSRange(location: caret, length: 0) }
         }
 
@@ -599,8 +622,7 @@ enum CodeLex {
         return String(decoding: result, as: UTF8.self)
     }
 
-    static func words(_ filename: String) -> [String] {
-        let ext = (filename as NSString).pathExtension.lowercased()
+    private static let wordsByExtension: [String: [String]] = {
         let common = "if else for while return break continue switch case default true false null"
         let groups: [String: String] = [
             "rs": "fn let mut pub impl trait struct enum match use mod crate self Self super async await move unsafe const static type where loop ref dyn as in",
@@ -619,8 +641,15 @@ enum CodeLex {
             "sql": "SELECT FROM WHERE JOIN INNER LEFT RIGHT ON GROUP BY ORDER HAVING INSERT INTO UPDATE DELETE CREATE TABLE AS DISTINCT LIMIT VALUES NULL AND OR"
         ]
         let aliases = ["h":"c","hpp":"cpp","cc":"cpp","cxx":"cpp","mjs":"js","jsx":"js","tsx":"ts","htm":"html","yml":"yaml","bash":"sh","zsh":"sh","kts":"kt","markdown":"md"]
-        guard let specific = groups[aliases[ext] ?? ext] else { return [] }
-        return Array(Set((common + " " + specific).split(separator: " ").map(String.init))).sorted()
+        var result = groups.mapValues { specific in
+            Array(Set((common + " " + specific).split(separator: " ").map(String.init))).sorted()
+        }
+        for (alias, original) in aliases { result[alias] = result[original] }
+        return result
+    }()
+
+    static func words(_ filename: String) -> [String] {
+        wordsByExtension[(filename as NSString).pathExtension.lowercased()] ?? []
     }
     static func tokens(_ text: String, filename: String) -> [(NSRange, Int)] {
         let keywords = words(filename)

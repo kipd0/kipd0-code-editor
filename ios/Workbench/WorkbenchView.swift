@@ -20,6 +20,12 @@ struct WorkbenchView: View {
     @State private var searchMode: String?
     @State private var query = ""
     @State private var replacement = ""
+    private struct ReplacementReview {
+        let path: [String]
+        let change: LiteralReplacement
+    }
+    @State private var replacementReview: ReplacementReview?
+    @State private var replacementTask: Task<Void, Never>?
     @State private var hits: [SearchHit] = []
     @State private var searching = false
     @State private var searchError: String?
@@ -344,24 +350,21 @@ struct WorkbenchView: View {
         }
     }
 
-    private func visible(_ parent: [String]) -> [Entry] {
-        (model.tree[parent] ?? []).flatMap { [$0] + ($0.folder ? visible($0.path) : []) }
-    }
-
     private func explorer(_ project: String) -> some View {
         let selected = selection.flatMap { $0.path.first == project ? $0 : nil }
         let parent = selected.map { $0.folder ? $0.path : Array($0.path.dropLast()) } ?? [project]
         return VStack(spacing: 0) {
-            HStack {
+            HStack(spacing: 2) {
                 Text("EXPLORER").font(.caption.weight(.semibold)).tracking(1)
-                Spacer()
+                    .lineLimit(1).minimumScaleFactor(0.8).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
                 Button { prompt(.create(parent, false)) } label: {
                     Image(systemName: "doc.badge.plus").frame(width: 44, height: 44)
                 }.accessibilityLabel("New File").accessibilityIdentifier("explorer.newFile")
                 Button { prompt(.create(parent, true)) } label: {
                     Image(systemName: "folder.badge.plus").frame(width: 44, height: 44)
                 }.accessibilityLabel("New Folder")
-            }.padding(.horizontal)
+            }.padding(.horizontal, 8)
             HStack {
                 Button { selection = nil } label: { Image(systemName: "house") }
                     .accessibilityLabel("Select project root")
@@ -377,7 +380,7 @@ struct WorkbenchView: View {
             Divider()
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(visible([project])) { entry in
+                    ForEach(model.visibleEntries) { entry in
                         Button {
                             if entry.folder {
                                 model.run { try await model.expand(entry.path); selection = entry }
@@ -401,6 +404,8 @@ struct WorkbenchView: View {
                             }.padding(.leading, CGFloat(min(6, entry.path.count - 2)) * 10)
                                 .padding(.horizontal).frame(minHeight: 44).contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityLabel(entry.name)
+                            .accessibilityValue(entry.folder ? (model.tree[entry.path] == nil ? "Collapsed folder" : "Expanded folder") : "")
+                            .accessibilityAddTraits(selected?.path == entry.path ? .isSelected : [])
                             .background(selected?.path == entry.path ? Color.accentColor.opacity(0.14) : Color.clear)
                     }
                 }
@@ -409,6 +414,8 @@ struct WorkbenchView: View {
     }
 
     private func beginSearch(_ mode: String) {
+        replacementTask?.cancel()
+        replacementReview = nil
         query = ""
         replacement = ""
         hits = []
@@ -455,6 +462,9 @@ struct WorkbenchView: View {
                     TextField("Replace with", text: $replacement).textFieldStyle(.roundedBorder).padding(.horizontal)
                     Button("Find Next") { findNext(replace: false) }.disabled(query.isEmpty)
                     Button("Replace Next") { findNext(replace: true) }.disabled(query.isEmpty)
+                    Button("Replace All…") { reviewReplacement() }
+                        .disabled(query.isEmpty || query.utf8.elementsEqual(replacement.utf8) || replacementTask != nil)
+                    if replacementTask != nil { ProgressView("Finding literal matches…") }
                 } else {
                     if searching { ProgressView() }
                     Text("Up to 200 results · 10,000 paths · saved files").font(.caption).foregroundStyle(.secondary)
@@ -493,6 +503,20 @@ struct WorkbenchView: View {
             }
             .navigationTitle(searchMode ?? "Search")
             .toolbar { Button("Done") { searchMode = nil } }
+            .confirmationDialog("Replace all matches in this file?", isPresented: Binding(
+                get: { replacementReview != nil }, set: { if !$0 { replacementReview = nil } }
+            ), titleVisibility: .visible, presenting: replacementReview) { review in
+                Button("Replace \(review.change.count) Matches") {
+                    guard model.file == review.path, model.text.utf8.elementsEqual(review.change.original.utf8) else {
+                        searchError = "The source changed. Review the replacement again."
+                        return
+                    }
+                    NotificationCenter.default.post(name: SourceEditor.command, object: review.change)
+                    searchMode = nil
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text(verbatim: $0.path.dropFirst().joined(separator: "/")) }
+            .onDisappear { replacementTask?.cancel(); replacementReview = nil }
             .task(id: (searchMode ?? "") + ":" + query) {
                 guard let mode = searchMode, ["Quick Open", "Project Search"].contains(mode) else { return }
                 searching = true
@@ -547,6 +571,28 @@ struct WorkbenchView: View {
         }
         model.select(path, range: match)
         searchMode = nil
+    }
+
+    private func reviewReplacement() {
+        guard replacementTask == nil, let file = model.file, let buffer = model.buffers[file] else { return }
+        let needle = query, value = replacement, source = buffer.text
+        let worker = Task.detached(priority: .userInitiated) {
+            try LiteralReplacement.prepare(in: source, matching: needle, with: value, byteLimit: ProjectDisk.limit)
+        }
+        searchError = nil
+        replacementTask = Task {
+            defer { replacementTask = nil }
+            do {
+                let change = try await withTaskCancellationHandler {
+                    try await worker.value
+                } onCancel: { worker.cancel() }
+                try Task.checkCancellation()
+                guard searchMode == "Find in File", query == needle, replacement == value, model.file == file else { return }
+                if let change { replacementReview = ReplacementReview(path: file, change: change) }
+                else { searchError = "No matches" }
+            } catch is CancellationError {
+            } catch { searchError = error.localizedDescription }
+        }
     }
     private func pane(_ path: [String], primary: Bool) -> some View {
         let buffer = model.buffers[path]
@@ -627,6 +673,8 @@ struct WorkbenchView: View {
                     }
                     Button("Save") { model.run { try await model.save() } }.keyboardShortcut("s")
                     Menu {
+                        Button("Undo") { editorCommand("Undo") }
+                        Button("Redo") { editorCommand("Redo") }
                         Button("Find / Replace") { beginSearch("Find in File") }.keyboardShortcut("f")
                         Button("Go to Line") { beginSearch("Go to Line") }.keyboardShortcut("l")
                         Button("Add Cursor") { editorCommand("Add Cursor") }.disabled(model.buffers[file]?.large == true)

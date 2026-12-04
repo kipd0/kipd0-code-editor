@@ -561,3 +561,9 @@ Linux Swift 6.1.2, the pinned libssh2 build and real rust-analyzer 1.100.1 passe
 Fetch Current Branch downloads from the verified HTTPS origin into the same-name remote-tracking ref. It preserves staged, unstaged and untracked work. Commit History can display the cached origin ref offline. Pull still requires a clean tree and a fast-forward. Fetch refuses a symbolic remote-tracking ref. Direct SSH Git, hunk staging, stash and in-app merge/conflict resolution remain deferred.
 
 The SHA-verified libgit2 test suite passed with both disposable bare and authenticated HTTPS remotes. It checked the fetched history and unchanged index, worktree, untracked file and local HEAD, and verified that a symbolic tracking ref was rejected. Swift sources parsed and whitespace checks passed. Native Git UI acceptance follows.
+
+### Editor usability and performance checkpoint
+
+Find / Replace now offers a reviewed Replace All for the active file. It counts case-sensitive literal matches off the main actor, rejects output beyond the 2 MiB edit limit, and checks the current source and IME state before applying one native undo group. File options expose touch Undo and Redo. Explorer rows announce folder expansion and selection. The flattened Explorer entries now update on tree changes, and keyword tables are cached by file extension.
+
+Linux Swift 6.1.2 passed the replacement checks with warnings as errors, including nonoverlapping matches, empty replacements, composed/decomposed Unicode, CRLF and output limits. Swift parsing, Xcode project lint and whitespace checks passed. In five optimized host samples of 20,000 Rust/Swift completion calculations, the median fell from 313.2 ms to 36.9 ms with cached keyword tables. This measures completion computation on Linux. Device typing, UIKit undo grouping, IME, Dynamic Type and VoiceOver are pending.

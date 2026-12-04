@@ -10,7 +10,10 @@ final class Workspace: ObservableObject {
     @Published var project: String? {
         didSet { if project != oldValue { analysis.reset() } }
     }
-    @Published var tree: [[String]: [Entry]] = [:]
+    @Published private(set) var tree: [[String]: [Entry]] = [:] {
+        didSet { rebuildVisibleEntries() }
+    }
+    private(set) var visibleEntries: [Entry] = []
     @Published var file: [String]? {
         didSet { if file != oldValue { analysis.focus(file) } }
     }
@@ -46,6 +49,18 @@ final class Workspace: ObservableObject {
     private var autosaves: [[String]: Task<Void, Never>] = [:]
     private var writes: [[String]: Task<Void, Error>] = [:]
     private var cursors: [[String]: Task<Void, Never>] = [:]
+
+    private func rebuildVisibleEntries() {
+        var ordered: [Entry] = []
+        func appendChildren(_ parent: [String]) {
+            for entry in tree[parent] ?? [] {
+                ordered.append(entry)
+                if entry.folder { appendChildren(entry.path) }
+            }
+        }
+        if let project { appendChildren([project]) }
+        visibleEntries = ordered
+    }
 
     private func remember(_ path: [String], _ range: NSRange) {
         cursors[path]?.cancel()
