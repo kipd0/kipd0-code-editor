@@ -11,12 +11,29 @@ private enum Naming {
     }
 }
 
+private enum WorkbenchActivity: String, CaseIterable {
+    case explorer = "Explorer", search = "Search", git = "Source Control", terminal = "Terminal"
+    case servers = "Servers", build = "Build & Run", github = "GitHub", settings = "Settings"
+
+    var icon: String {
+        switch self {
+        case .explorer: return "doc.on.doc"
+        case .search: return "magnifyingglass"
+        case .git: return "point.topleft.down.curvedto.point.bottomright.up"
+        case .terminal: return "terminal"
+        case .servers: return "server.rack"
+        case .build: return "shippingbox"
+        case .github: return "chevron.left.forwardslash.chevron.right"
+        case .settings: return "gearshape"
+        }
+    }
+}
+
 struct WorkbenchView: View {
     @StateObject private var model = Workspace()
-    @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.workbenchPalette) private var palette
     @AppStorage("codingSymbols") private var symbols = "{ ( [ : ="
     @AppStorage("fontSize") private var size = 15.0
-    @AppStorage("editorTheme") private var theme = "System"
     @State private var searchMode: String?
     @State private var query = ""
     @State private var replacement = ""
@@ -39,12 +56,24 @@ struct WorkbenchView: View {
     @State private var rustTools = false
     @State private var console = false
     @State private var settings = false
-    @AppStorage("explorerWidth") private var explorerWidth = 260.0
+    @AppStorage(WorkbenchLayout.navigatorWidthKey) private var explorerWidth = Double(WorkbenchLayout.defaultNavigatorWidth)
+    @AppStorage("workbench.sidebar") private var sidebar = true
+    @State private var navigator: WorkbenchActivity = .explorer
+    @State private var gitBranch: String?
+    @State private var gitChanges: [GitEntry] = []
+    @State private var gitMarkers: [String: Int32] = [:]
+    @State private var gitRefresh = 0
+    @State private var gitError: String?
+    @State private var cursor: Cursor?
+    private struct Cursor: Equatable {
+        let path: [String]
+        let line: Int
+        let column: Int
+    }
     @GestureState private var resizing: CGFloat = 0
     @State private var previewPath: [String]?
     @State private var previewFullscreen = false
     @State private var previewExplorer = false
-    @State private var sidebar = true
     @State private var compactExplorer = true
     @State private var naming: Naming?
     @State private var name = ""
@@ -85,7 +114,7 @@ struct WorkbenchView: View {
         previewPath = path
         previewExplorer = false
         compactExplorer = false
-        if width == .compact || previewFullscreen { dismissKeyboard() }
+        dismissKeyboard()
     }
 
     private func closePreview() {
@@ -94,15 +123,17 @@ struct WorkbenchView: View {
         previewExplorer = false
     }
 
-    private func toggleExplorer() {
-        if width == .compact {
-            if previewPath != nil { closePreview(); compactExplorer = true }
-            else { compactExplorer.toggle() }
+    private func toggleExplorer(wide: Bool) {
+        if navigator != .explorer {
+            navigator = .explorer
+            if wide { sidebar = true } else { compactExplorer = true }
         } else if previewPath != nil {
             previewFullscreen = false
             previewExplorer.toggle()
-        } else {
+        } else if wide {
             sidebar.toggle()
+        } else {
+            compactExplorer.toggle()
         }
     }
 
@@ -111,45 +142,38 @@ struct WorkbenchView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                if model.project != nil {
-                    Button(action: toggleExplorer) { Image(systemName: "sidebar.left") }.accessibilityLabel("Toggle explorer")
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            VStack(spacing: 0) {
+                toolbar(width: width)
+                divider
+                if let project = model.project {
+                    projectWorkbench(project)
+                    statusBar
+                } else {
+                    library
                 }
-                Image(systemName: "chevron.left.forwardslash.chevron.right").foregroundStyle(.tint)
-                Text(model.project.map { model.externalNames[$0] ?? $0 } ?? "kipd0").bold().lineLimit(1)
-                Spacer()
-                if model.busy { ProgressView() }
-                if model.project != nil {
-                    Button("Projects") { leaving(model.tabs) { try await model.close(); selection = nil } }
-                    Button { beginSearch("Command Palette") } label: {
-                        Image(systemName: "command").frame(minWidth: 32, minHeight: 44)
-                    }
-                    .accessibilityLabel("Command Palette")
-                    .keyboardShortcut("p", modifiers: [.command, .shift])
-                    Menu {
-                        Button("GitHub") { github = true }
-                        Button("Rust language tools") { rustTools = true }
-                        Button("Servers & Terminal") { servers = true }
-                        Button("Local Commands") { console = true }
-                        Button("Quick Open") { beginSearch("Quick Open") }.keyboardShortcut("p")
-                        Button("Project Search") { beginSearch("Project Search") }.keyboardShortcut("f", modifiers: [.command, .shift])
-                        Button("Toggle Explorer", action: toggleExplorer).keyboardShortcut("b")
-                    } label: { Image(systemName: "magnifyingglass").accessibilityLabel("Workspace search") }
-                }
-                Button { settings = true } label: { Image(systemName: "gearshape") }.accessibilityLabel("Settings")
-            }.padding().background(.bar)
-            Divider()
-            if let project = model.project {
-                projectWorkbench(project)
-            } else { library }
+            }
         }
+        .background { palette.editor.ignoresSafeArea() }
+        .foregroundStyle(palette.primary)
         .disabled(model.busy)
         .task { model.run { try await model.start() } }
-        .onChange(of: model.project) { _ in closePreview() }
+        .onChange(of: model.project) { _ in
+            closePreview()
+            navigator = .explorer
+            gitBranch = nil
+            gitChanges = []
+            gitMarkers = [:]
+            gitError = nil
+            cursor = nil
+        }
+        .task(id: model.project.map { "\($0)/\(gitRefresh)" }) { await refreshGit() }
+        .onReceive(model.workingTreeChanges) { gitRefresh += 1 }
         .onChange(of: phase) { phase in
             if phase == .active {
                 model.analysis.enterForeground()
+                gitRefresh += 1
                 if model.project != nil && !model.busy {
                     model.run {
                         do { try await model.refreshOpenFiles() }
@@ -232,51 +256,357 @@ struct WorkbenchView: View {
         } message: { Text(model.error ?? "") }
     }
 
-    private func projectWorkbench(_ project: String) -> some View {
-        GeometryReader { geometry in
-            let path = previewPath.flatMap { $0.first == project ? $0 : nil }
-            let canSplit = width != .compact
-            let overlayExplorer = path != nil && previewExplorer && geometry.size.width < 1000
-            let full = path != nil && (previewFullscreen || !canSplit)
-            let previewWidth = full ? geometry.size.width : geometry.size.width * 0.46
-            HStack(spacing: 0) {
-                if width == .compact {
-                    if compactExplorer { explorer(project) } else { editor }
-                } else {
-                    if path == nil ? sidebar : previewExplorer && !overlayExplorer {
-                        explorer(project).frame(width: min(380, max(180, explorerWidth + resizing)))
-                        Divider().frame(width: 10).contentShape(Rectangle())
-                            .gesture(DragGesture(coordinateSpace: .global)
-                                .updating($resizing) { value, state, _ in state = value.translation.width }
-                                .onEnded { explorerWidth = min(380, max(180, explorerWidth + $0.translation.width)) })
-                            .accessibilityLabel("Explorer width")
-                            .accessibilityAdjustableAction { direction in
-                                explorerWidth = min(380, max(180, explorerWidth + (direction == .increment ? 20 : -20)))
-                            }
-                    }
-                    editor
-                        .accessibilityHidden(overlayExplorer)
-                        .overlay {
-                            if overlayExplorer { explorer(project) }
-                        }
+    private var divider: some View {
+        Rectangle().fill(palette.separator).frame(height: 1).accessibilityHidden(true)
+    }
+
+    private func chromeIcon(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 17, weight: .medium))
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(palette.secondary)
+        .accessibilityLabel(title)
+        .help(title)
+    }
+
+    private func toolbar(width: CGFloat) -> some View {
+        let wide = width >= 620
+        let detailed = width >= 850
+        return HStack(spacing: 0) {
+            if let project = model.project {
+                chromeIcon("Toggle explorer", "sidebar.left") { toggleExplorer(wide: wide) }
+                    .keyboardShortcut("b")
+                if detailed {
+                    Text("kipd0").font(.headline).fixedSize()
+                    Text("/").foregroundStyle(palette.secondary).padding(.horizontal, 8)
                 }
-            }
-            .padding(.trailing, path == nil || full ? 0 : previewWidth)
-            .accessibilityHidden(full)
-            .overlay(alignment: .trailing) {
-                if let path {
-                    PreviewPane(workspace: model, path: path, splitAvailable: canSplit, fullscreen: full) {
-                        previewFullscreen.toggle()
-                        if previewFullscreen { dismissKeyboard() }
-                    } close: { closePreview() }
-                    .id(path)
-                    .frame(width: previewWidth)
-                    .overlay(alignment: .leading) {
-                        if !full { Rectangle().fill(Color(uiColor: .separator)).frame(width: 1) }
+                Button {
+                    leaving(model.tabs) { try await model.close(); selection = nil }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(model.externalNames[project] ?? project).font(.subheadline.weight(.semibold))
+                            .lineLimit(1).truncationMode(.middle)
+                        Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                            .foregroundStyle(palette.secondary)
                     }
+                    .frame(minHeight: 44).contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Projects")
+                .accessibilityValue(model.externalNames[project] ?? project)
+                .help("Switch project")
+                .layoutPriority(1)
+                Spacer(minLength: 6)
+                if detailed {
+                    Button { beginSearch("Quick Open") } label: {
+                        Label("Search files or commands", systemImage: "magnifyingglass")
+                            .font(.subheadline)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .frame(height: 29)
+                            .background(palette.editor, in: RoundedRectangle(cornerRadius: 6))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(palette.secondary)
+                    .frame(maxWidth: 300)
+                    .keyboardShortcut("p")
+                    Spacer(minLength: 6)
+                }
+                if model.busy { ProgressView().controlSize(.small).padding(.horizontal, 5) }
+                if wide {
+                    runControl
+                    chromeIcon("Command Palette", "command") { beginSearch("Command Palette") }
+                        .keyboardShortcut("p", modifiers: [.command, .shift])
+                    splitAndPreviewMenu(width: width)
+                    chromeIcon("Settings", "gearshape") { settings = true }
+                }
+                workspaceMenu(wide: wide, detailed: detailed)
+            } else {
+                Text("kipd0").font(.headline).padding(.leading, 16)
+                Spacer()
+                if model.busy { ProgressView().controlSize(.small) }
+                chromeIcon("Settings", "gearshape") { settings = true }
             }
         }
+        .padding(.trailing, 4)
+        .frame(minHeight: 48)
+        .background { palette.toolbar.ignoresSafeArea(edges: .top) }
+    }
+
+    private var runControl: some View {
+        Button { servers = true } label: {
+            Label("Run", systemImage: "play.fill").font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 13).frame(height: 30)
+                .foregroundStyle(palette.onRun)
+                .background(palette.run, in: RoundedRectangle(cornerRadius: 6))
+                .frame(minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).help("Choose a remote build profile")
+    }
+
+    private func workspaceMenu(wide: Bool, detailed: Bool) -> some View {
+        Menu {
+            if !wide {
+                Button("Command Palette") { beginSearch("Command Palette") }
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
+            }
+            Button("Quick Open") { beginSearch("Quick Open") }
+                .keyboardShortcut(detailed ? nil : KeyboardShortcut("p"))
+            Button("Project Search") { beginSearch("Project Search") }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+            if !wide {
+                Button("Source Control") { showSourceControl(wide: false) }
+                Button("Local Commands") { console = true }
+                Button("Servers & Terminal") { servers = true }
+                Button("Build & Run") { servers = true }
+                Button("GitHub") { github = true }
+                Button("Settings") { settings = true }
+            }
+            Button("Rust language tools") { rustTools = true }
+        } label: {
+            Image(systemName: "ellipsis").font(.system(size: 18, weight: .semibold))
+                .frame(width: 44, height: 44).contentShape(Rectangle()).foregroundStyle(palette.secondary)
+        }
+        .accessibilityLabel("Workspace tools")
+    }
+
+    private func splitAndPreviewMenu(width: CGFloat) -> some View {
+        Menu {
+            if let file = model.file, let name = file.last, PreviewKind(filename: name) != nil {
+                Button("Open Preview") { openPreview(file) }
+            }
+            if previewPath != nil { Button("Close Preview", action: closePreview) }
+            splitActions(available: width >= 760)
+        } label: {
+            Image(systemName: "rectangle.split.2x1").font(.system(size: 17))
+                .frame(width: 44, height: 44).contentShape(Rectangle()).foregroundStyle(palette.secondary)
+        }
+        .accessibilityLabel("Split and preview")
+        .help("Split and preview")
+        .disabled(previewPath == nil && model.tabs.count < 2 &&
+                  model.file?.last.flatMap { PreviewKind(filename: $0) } == nil)
+    }
+
+    private func showSourceControl(wide: Bool) {
+        navigator = .git
+        if wide && previewPath == nil { sidebar = true }
+        else { compactExplorer = true; previewExplorer = true }
+        gitRefresh += 1
+    }
+
+    private func activityRail(wide: Bool) -> some View {
+        VStack(spacing: 0) {
+            ForEach(WorkbenchActivity.allCases, id: \.self) { activity in
+                let selected = navigator == activity && (previewPath == nil ? sidebar : previewExplorer)
+                Button {
+                    switch activity {
+                    case .explorer: toggleExplorer(wide: wide)
+                    case .search: beginSearch("Project Search")
+                    case .git: showSourceControl(wide: wide)
+                    case .terminal: console = true
+                    case .servers, .build: servers = true
+                    case .github: github = true
+                    case .settings: settings = true
+                    }
+                } label: {
+                    Image(systemName: activity.icon)
+                        .font(.system(size: 19, weight: .medium))
+                        .frame(width: 37, height: 36)
+                        .foregroundStyle(selected ? palette.primary : palette.secondary)
+                        .background(selected ? palette.selection : .clear, in: RoundedRectangle(cornerRadius: 6))
+                        .frame(width: WorkbenchLayout.railWidth, height: 44)
+                        .contentShape(Rectangle())
+                        .overlay(alignment: .leading) {
+                            if selected { RoundedRectangle(cornerRadius: 1).fill(palette.accent).frame(width: 3, height: 36) }
+                        }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(activity.rawValue)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .help(activity.rawValue)
+            }
+        }
+        .padding(.vertical, 6)
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private func projectWorkbench(_ project: String) -> some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let wide = width >= 620
+            let path = previewPath.flatMap { $0.first == project ? $0 : nil }
+            let canSplit = width >= 800
+            let full = path != nil && (previewFullscreen || !canSplit)
+            let previewWidth = full ? width - (wide ? WorkbenchLayout.railWidth : 0) : (width - WorkbenchLayout.railWidth) * 0.46
+            let navigatorWidth = WorkbenchLayout.navigatorWidth(explorerWidth + resizing, availableWidth: width)
+            let inline = wide && sidebar && path == nil && navigatorWidth > 0
+            let drawer = path == nil ? !wide && compactExplorer : previewExplorer
+            let editorWidth = width - (wide ? WorkbenchLayout.railWidth : 0) - (inline ? navigatorWidth : 0)
+            HStack(spacing: 0) {
+                if wide {
+                    ScrollView(showsIndicators: false) { activityRail(wide: wide) }
+                        .frame(width: WorkbenchLayout.railWidth)
+                        .background(palette.activity)
+                    if inline {
+                        navigatorContent(project)
+                            .frame(width: navigatorWidth)
+                            .overlay(alignment: .trailing) { explorerDivider(width: width) }
+                            .zIndex(1)
+                    }
+                }
+                editor(allowSplit: path == nil && editorWidth >= 600)
+                    .padding(.trailing, path == nil || full ? 0 : previewWidth)
+                    .accessibilityHidden(drawer || full)
+                    .overlay(alignment: .trailing) {
+                        if let path {
+                            PreviewPane(workspace: model, path: path, splitAvailable: canSplit, fullscreen: full) {
+                                previewFullscreen.toggle()
+                                if previewFullscreen { dismissKeyboard() }
+                            } close: { closePreview() }
+                            .id(path)
+                            .frame(width: previewWidth)
+                            .overlay(alignment: .leading) {
+                                if !full { Rectangle().fill(palette.separator).frame(width: 1) }
+                            }
+                            .accessibilityHidden(drawer)
+                        }
+                    }
+                    .overlay(alignment: .leading) {
+                        if drawer {
+                            palette.editor.opacity(0.58).onTapGesture { compactExplorer = false; previewExplorer = false }
+                                .accessibilityHidden(true)
+                            navigatorContent(project)
+                                .frame(width: wide ? min(width * 0.42, 330) : width)
+                                .overlay(alignment: .trailing) {
+                                    Rectangle().fill(palette.separator).frame(width: 1)
+                                }
+                        }
+                    }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func explorerDivider(width: CGFloat) -> some View {
+        Rectangle().fill(palette.separator).frame(width: 1)
+            .frame(width: 14, alignment: .trailing)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(coordinateSpace: .global)
+                .updating($resizing) { value, state, _ in state = value.translation.width }
+                .onEnded { explorerWidth = WorkbenchLayout.navigatorWidth(explorerWidth + $0.translation.width, availableWidth: width) })
+            .accessibilityLabel("Explorer width")
+            .accessibilityAdjustableAction { direction in
+                if direction == .increment || direction == .decrement {
+                    explorerWidth = WorkbenchLayout.navigatorWidth(
+                        explorerWidth + (direction == .increment ? 20 : -20), availableWidth: width)
+                }
+            }
+    }
+
+    private func navigatorContent(_ project: String) -> some View {
+        Group {
+            if navigator == .git { sourceControl(project) } else { explorer(project) }
+        }
+        .background(palette.explorer)
+    }
+
+    private func sourceControl(_ project: String) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("SOURCE CONTROL").font(.caption.weight(.semibold)).tracking(1)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                chromeIcon("Refresh Git status", "arrow.clockwise") { gitRefresh += 1 }
+            }.padding(.leading, 12)
+            divider
+            if model.externalNames[project] != nil {
+                Text("Git requires a local project.").padding(12)
+            } else {
+                if let gitError { Text(gitError).padding(12) }
+                if let gitBranch {
+                    Label(gitBranch, systemImage: WorkbenchActivity.git.icon).padding(12)
+                }
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(gitChanges) { change in
+                            HStack {
+                                Text(change.path).lineLimit(2).truncationMode(.middle)
+                                Spacer(minLength: 0)
+                                Text(gitMarker(change.flags)).foregroundStyle(palette.warning)
+                            }.font(.caption).padding(.vertical, 7)
+                        }
+                    }.padding(.horizontal, 12)
+                }
+                Button("Manage Repository…") {
+                    // The existing Git manager can check out branches only after the editor closes.
+                    leaving(model.tabs) {
+                        try await model.close()
+                        selection = nil
+                        gitSelection = GitSelection(project: project)
+                    }
+                }.frame(minHeight: 44).padding(.horizontal, 12)
+            }
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(palette.secondary)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func refreshGit() async {
+        guard let project = model.project, model.externalNames[project] == nil else { return }
+        do {
+            try await Task.sleep(nanoseconds: 300_000_000)
+            let root = try await model.gitProjectURL(project)
+            let snapshot = try await GitService.shared.snapshot(root)
+            try Task.checkCancellation()
+            guard model.project == project else { return }
+            gitBranch = snapshot.branches.first { $0.flags == 1 }?.path
+            gitChanges = snapshot.changes
+            gitMarkers = Dictionary(snapshot.changes.map { ($0.path, $0.flags) }, uniquingKeysWith: { $0 | $1 })
+            gitError = nil
+        } catch is CancellationError {
+        } catch {
+            guard !Task.isCancelled, model.project == project else { return }
+            gitBranch = nil
+            gitChanges = []
+            gitMarkers = [:]
+            gitError = "Git status is unavailable."
+        }
+    }
+
+    private var statusBar: some View {
+        GeometryReader { geometry in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 14) {
+                    if let gitBranch {
+                        Label(gitBranch, systemImage: WorkbenchActivity.git.icon).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    if let file = model.file, let buffer = model.buffers[file] {
+                        if let cursor, cursor.path == file, !buffer.large {
+                            Text("Ln \(cursor.line), Col \(cursor.column)")
+                                .accessibilityLabel("Line \(cursor.line), column \(cursor.column)")
+                        }
+                        Text("UTF-8")
+                        Text(language(file.last ?? "").name)
+                        Text(model.anyDirty ? "Unsaved changes" : "Saved")
+                            .foregroundStyle(model.anyDirty ? palette.warning : palette.primary)
+                    } else {
+                        Text(model.externalNames[model.project ?? ""] == nil ? "Local workspace" : "External workspace")
+                    }
+                }
+                .font(.caption2.monospaced())
+                .padding(.horizontal, 12)
+                .frame(minWidth: geometry.size.width, minHeight: 26)
+            }
+        }
+        .frame(height: 26)
+        .background { palette.status.ignoresSafeArea(edges: .bottom) }
+        .foregroundStyle(palette.primary)
     }
 
     private func resolveLeave(_ request: LeaveRequest, discard: Bool) {
@@ -354,37 +684,74 @@ struct WorkbenchView: View {
         }
     }
 
+    private func gitMarker(_ flags: Int32) -> String {
+        if flags & 4 != 0 { return "!" }
+        if flags & 1 != 0 && flags & 2 != 0 { return "S+M" }
+        return flags & 1 != 0 ? "S" : "M"
+    }
+
+    private func language(_ filename: String) -> (name: String, icon: String, tint: Color) {
+        switch (filename as NSString).pathExtension.lowercased() {
+        case "rs": return ("Rust", "diamond.fill", palette.warning)
+        case "swift": return ("Swift", "swift", palette.warning)
+        case "java": return ("Java", "cup.and.saucer", palette.warning)
+        case "py": return ("Python", "chevron.left.forwardslash.chevron.right", palette.accent)
+        case "js", "jsx": return ("JavaScript", "curlybraces", palette.warning)
+        case "ts", "tsx": return ("TypeScript", "curlybraces", palette.accent)
+        case "html", "htm": return ("HTML", "chevron.left.forwardslash.chevron.right", palette.warning)
+        case "css": return ("CSS", "number", palette.accent)
+        case "json": return ("JSON", "curlybraces", palette.warning)
+        case "md", "markdown": return ("Markdown", "text.alignleft", palette.accent)
+        case "toml", "yaml", "yml", "lock": return ("Configuration", "gearshape", palette.secondary)
+        case "c", "h": return ("C", "chevron.left.forwardslash.chevron.right", palette.accent)
+        case "cpp", "hpp", "cc": return ("C++", "chevron.left.forwardslash.chevron.right", palette.accent)
+        case "sh", "bash", "zsh": return ("Shell", "terminal", palette.success)
+        case "kt", "kts": return ("Kotlin", "chevron.left.forwardslash.chevron.right", palette.accent)
+        case "sql": return ("SQL", "cylinder", palette.accent)
+        case "pdf", "png", "jpg", "jpeg", "svg", "gif", "webp": return ("Preview", "photo", palette.accent)
+        default: return ("Plain Text", "doc.text", palette.secondary)
+        }
+    }
+
     private func explorer(_ project: String) -> some View {
         let selected = selection.flatMap { $0.path.first == project ? $0 : nil }
         let parent = selected.map { $0.folder ? $0.path : Array($0.path.dropLast()) } ?? [project]
         return VStack(spacing: 0) {
-            HStack(spacing: 2) {
+            HStack(spacing: 0) {
                 Text("EXPLORER").font(.caption.weight(.semibold)).tracking(1)
-                    .lineLimit(1).minimumScaleFactor(0.8).accessibilityAddTraits(.isHeader)
+                    .lineLimit(1).minimumScaleFactor(0.72).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
-                Button { prompt(.create(parent, false)) } label: {
-                    Image(systemName: "doc.badge.plus").frame(width: 44, height: 44)
-                }.accessibilityLabel("New File").accessibilityIdentifier("explorer.newFile")
-                Button { prompt(.create(parent, true)) } label: {
-                    Image(systemName: "folder.badge.plus").frame(width: 44, height: 44)
-                }.accessibilityLabel("New Folder")
-            }.padding(.horizontal, 8)
-            HStack {
-                Button { selection = nil } label: { Image(systemName: "house") }
-                    .accessibilityLabel("Select project root")
-                Text(selected?.name ?? model.externalNames[project] ?? project).font(.caption).lineLimit(1)
-                Spacer()
-                if let selected {
-                    Button { prompt(.rename(selected.path)) } label: { Image(systemName: "pencil") }
-                        .accessibilityLabel("Rename selected item")
-                    Button(role: .destructive) { deletion = selected } label: { Image(systemName: "trash") }
-                        .accessibilityLabel("Delete selected item")
-                }
-            }.padding(.horizontal).frame(minHeight: 40)
-            Divider()
+                chromeIcon("New File", "plus") { prompt(.create(parent, false)) }
+                    .accessibilityIdentifier("explorer.newFile")
+                Menu {
+                    Button("New Folder") { prompt(.create(parent, true)) }
+                    Button("Select Project Root") { selection = nil }
+                    if let selected { management(selected) }
+                } label: {
+                    Image(systemName: "ellipsis").frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }.accessibilityLabel("Explorer options")
+            }.padding(.leading, 13)
+                .foregroundStyle(palette.secondary)
+            HStack(spacing: 0) {
+                Button { selection = nil } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                        Text((model.externalNames[project] ?? project).uppercased())
+                            .font(.caption.weight(.semibold)).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .padding(.leading, 13)
+                    .contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel("Select project root")
+                chromeIcon("New Folder", "folder.badge.plus") { prompt(.create(parent, true)) }
+            }
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(model.visibleEntries) { entry in
+                        let highlighted = (selected?.path ?? previewPath ?? model.file) == entry.path
+                        let marker = gitMarkers[entry.path.dropFirst().joined(separator: "/")]
+                        let kind = language(entry.name)
                         Button {
                             if entry.folder {
                                 model.run { try await model.expand(entry.path); selection = entry }
@@ -400,21 +767,40 @@ struct WorkbenchView: View {
                                 }
                             }
                         } label: {
-                            HStack {
-                                Image(systemName: entry.folder ? (model.tree[entry.path] == nil ? "folder" : "folder.fill") : "doc.text")
-                                    .foregroundStyle(.tint)
-                                Text(entry.name).lineLimit(1)
-                                Spacer()
-                            }.padding(.leading, CGFloat(min(6, entry.path.count - 2)) * 10)
-                                .padding(.horizontal).frame(minHeight: 44).contentShape(Rectangle())
-                        }.buttonStyle(.plain).accessibilityLabel(entry.name)
-                            .accessibilityValue(entry.folder ? (model.tree[entry.path] == nil ? "Collapsed folder" : "Expanded folder") : "")
-                            .accessibilityAddTraits(selected?.path == entry.path ? .isSelected : [])
-                            .background(selected?.path == entry.path ? Color.accentColor.opacity(0.14) : Color.clear)
+                            HStack(spacing: 7) {
+                                if entry.folder {
+                                    Image(systemName: model.tree[entry.path] == nil ? "chevron.right" : "chevron.down")
+                                        .font(.system(size: 8, weight: .semibold)).frame(width: 8)
+                                        .foregroundStyle(palette.secondary)
+                                } else {
+                                    Color.clear.frame(width: 8, height: 1).accessibilityHidden(true)
+                                }
+                                Image(systemName: entry.folder ? "folder.fill" : kind.icon)
+                                    .font(.caption)
+                                    .foregroundStyle(entry.folder ? palette.warning : kind.tint)
+                                    .frame(width: 15)
+                                Text(entry.name).font(.subheadline).lineLimit(1)
+                                Spacer(minLength: 0)
+                                if let marker {
+                                    Text(gitMarker(marker)).font(.caption2.monospaced()).foregroundStyle(palette.warning)
+                                }
+                            }
+                            .padding(.leading, CGFloat(min(5, entry.path.count - 2)) * 10)
+                            .padding(.horizontal, 8)
+                            .frame(minHeight: 32)
+                            .background(highlighted ? palette.selection : .clear, in: RoundedRectangle(cornerRadius: 4))
+                            .frame(minHeight: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(entry.name)
+                        .accessibilityValue(entry.folder ? (model.tree[entry.path] == nil ? "Collapsed folder" : "Expanded folder") :
+                            marker.map { "Git status " + gitMarker($0) } ?? "")
+                        .accessibilityAddTraits(highlighted ? .isSelected : [])
+                        .contextMenu { management(entry) }
                     }
-                }
+                }.padding(.horizontal, 4)
             }
-        }.background(Color(uiColor: .secondarySystemBackground))
+        }.background(palette.explorer)
     }
 
     private func beginSearch(_ mode: String) {
@@ -616,7 +1002,12 @@ struct WorkbenchView: View {
                          revision: buffer?.revision ?? 0,
                          onEdit: { model.nativeEdit(path, text: $0, range: $1, length: $2) },
                          onSelect: { model.select(path, range: $0, native: true) },
-                         size: size, filename: path.last ?? "", theme: theme, primary: primary, notify: { model.error = $0 }).id(path)
+                         size: size, filename: path.last ?? "", primary: primary, notify: { model.error = $0 },
+                         onCursor: { line, column in
+                             guard primary, model.file == path else { return }
+                             let location = Cursor(path: path, line: line, column: column)
+                             if cursor != location { cursor = location }
+                         }).id(path)
             if primary && path.last?.hasSuffix(".rs") == true {
                 AnalysisBar(analysis: model.analysis, canStart: buffer?.large == false) {
                     dismissKeyboard()
@@ -644,85 +1035,162 @@ struct WorkbenchView: View {
             }
         }
     }
-    private var editor: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if !model.tabs.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 3) {
-                        ForEach(model.tabs, id: \.self) { path in
-                            HStack(spacing: 5) {
-                                Button {
-                                    switchFile(to: path) { model.activate(path) }
-                                } label: {
-                                    Text((model.buffers[path]?.dirty == true ? "• " : "") + (path.last ?? "")).lineLimit(1)
-                                }.accessibilityLabel("Open tab \(path.last ?? "")")
-                                Button { closeTab(path) } label: {
-                                    Image(systemName: "xmark").font(.caption)
-                                }.accessibilityLabel("Close tab \(path.last ?? "")")
-                            }.padding(8)
-                            .background(model.file == path ? Color.accentColor.opacity(0.15) : Color.secondary.opacity(0.08))
-                        }
-                    }.padding(4)
-                }
-                Divider()
+    @ViewBuilder
+    private func splitActions(available: Bool) -> some View {
+        if model.secondary != nil { Button("Close Split") { setSplit(nil) } }
+        if available, let file = model.file {
+            ForEach(model.tabs.filter { $0 != file }, id: \.self) { path in
+                Button("Split: \(path.last ?? "")") { setSplit(path) }
             }
-            if let file = model.file {
-                HStack {
-                    Text(file.dropFirst().joined(separator: " / ")).font(.subheadline.monospaced()).lineLimit(1).truncationMode(.middle)
-                    Spacer()
-                    if let filename = file.last, PreviewKind(filename: filename) != nil {
-                        Button { openPreview(file) } label: {
-                            Image(systemName: "eye").frame(minWidth: 32, minHeight: 44)
-                        }.accessibilityLabel("Open Preview")
-                    }
-                    Button("Save") { model.run { try await model.save() } }.keyboardShortcut("s")
-                    Menu {
-                        Button("Undo") { editorCommand("Undo") }
-                        Button("Redo") { editorCommand("Redo") }
-                        Button("Find / Replace") { beginSearch("Find in File") }.keyboardShortcut("f")
-                        Button("Go to Line") { beginSearch("Go to Line") }.keyboardShortcut("l")
-                        Button("Add Cursor") { editorCommand("Add Cursor") }.disabled(model.buffers[file]?.large == true)
-                        Button("Clear Extra Cursors") { editorCommand("Clear Extra Cursors") }
-                        if file.last?.lowercased().hasSuffix(".json") == true {
-                            Button("Format JSON") { editorCommand("Format JSON") }
-                        }
-                        Button("Matching Delimiter") { editorCommand("Matching Delimiter") }
-                        Button("Toggle Comment") { editorCommand("Toggle Comment") }.keyboardShortcut("/")
-                        Button("Fold / Unfold") { editorCommand("Fold / Unfold") }.disabled(model.buffers[file]?.large == true)
-                        Button("Close Tab") { closeTab(file) }.keyboardShortcut("w")
-                        Button("Restore Earlier Version") { model.run { versions = try await model.history(file); beginSearch("Local History") } }
-                        Button("Reload from Disk") { discarding = true }
-                        if model.autosaveEnabled && model.anyDirty { Button("Close Without Saving", role: .destructive) { closing = true } }
-                        if width != .compact {
-                            if model.secondary != nil { Button("Close Split") { setSplit(nil) } }
-                            ForEach(model.tabs.filter { $0 != file }, id: \.self) { path in
-                                Button("Split: \(path.last ?? "")") { setSplit(path) }
+        }
+    }
+
+    private var tabs: some View {
+        ScrollViewReader { scroll in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 0) {
+                    ForEach(model.tabs, id: \.self) { path in
+                        let active = model.file == path
+                        let kind = language(path.last ?? "")
+                        let dirty = model.buffers[path]?.dirty == true
+                        HStack(spacing: 0) {
+                            Button {
+                                switchFile(to: path) {
+                                    model.activate(path)
+                                    selection = nil
+                                    compactExplorer = false
+                                    previewExplorer = false
+                                }
+                            } label: {
+                                Label(path.last ?? "", systemImage: kind.icon)
+                                    .font(.subheadline)
+                                    .foregroundStyle(active ? palette.primary : palette.secondary)
+                                    .labelStyle(TabLabelStyle(iconColor: kind.tint))
+                                    .lineLimit(1).frame(minHeight: 44).contentShape(Rectangle())
+                                    .padding(.leading, 12)
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Open tab \(path.last ?? "")")
+                            .accessibilityValue(dirty ? "Unsaved changes" : "")
+                            .accessibilityAddTraits(active ? .isSelected : [])
+                            Button { closeTab(path) } label: {
+                                Image(systemName: dirty ? "circle.fill" : "xmark")
+                                    .font(.system(size: dirty ? 7 : 10, weight: .semibold))
+                                    .frame(width: 44, height: 44).contentShape(Rectangle())
+                            }.buttonStyle(.plain).foregroundStyle(active ? palette.primary : palette.secondary)
+                                .accessibilityLabel("Close tab \(path.last ?? "")")
                         }
-                    } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }
-                    .accessibilityLabel("File options")
-                }.padding()
-                Divider()
+                        .background(active ? palette.editor : palette.toolbar)
+                        .overlay(alignment: .top) {
+                            if active { Rectangle().fill(palette.accent).frame(height: 2) }
+                        }
+                        .overlay(alignment: .trailing) { Rectangle().fill(palette.separator).frame(width: 1) }
+                        .id(path)
+                    }
+                }
+            }
+            .onChange(of: model.file) { path in
+                if let path { scroll.scrollTo(path) }
+            }
+        }
+        .background(palette.toolbar)
+    }
+
+    private func breadcrumb(_ file: [String]) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                ForEach(Array(file.dropFirst().enumerated()), id: \.offset) { component in
+                    if component.offset > 0 {
+                        Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold))
+                    }
+                    Text(component.element).lineLimit(1).fixedSize()
+                }
+            }
+            Text(file.dropFirst().joined(separator: " › "))
+                .lineLimit(1).truncationMode(.middle)
+        }
+        .font(.caption)
+        .foregroundStyle(palette.secondary)
+        .accessibilityLabel(file.dropFirst().joined(separator: "/"))
+    }
+
+    private func fileOptions(_ file: [String], allowSplit: Bool) -> some View {
+        Menu {
+            Button("Undo") { editorCommand("Undo") }
+            Button("Redo") { editorCommand("Redo") }
+            Button("Find / Replace") { beginSearch("Find in File") }.keyboardShortcut("f")
+            Button("Go to Line") { beginSearch("Go to Line") }.keyboardShortcut("l")
+            Button("Add Cursor") { editorCommand("Add Cursor") }.disabled(model.buffers[file]?.large == true)
+            Button("Clear Extra Cursors") { editorCommand("Clear Extra Cursors") }
+            if file.last?.lowercased().hasSuffix(".json") == true {
+                Button("Format JSON") { editorCommand("Format JSON") }
+            }
+            Button("Matching Delimiter") { editorCommand("Matching Delimiter") }
+            Button("Toggle Comment") { editorCommand("Toggle Comment") }.keyboardShortcut("/")
+            Button("Fold / Unfold") { editorCommand("Fold / Unfold") }.disabled(model.buffers[file]?.large == true)
+            Button("Close Tab") { closeTab(file) }.keyboardShortcut("w")
+            Button("Restore Earlier Version") {
+                model.run { versions = try await model.history(file); beginSearch("Local History") }
+            }
+            Button("Reload from Disk") { discarding = true }
+            if model.autosaveEnabled && model.anyDirty {
+                Button("Close Without Saving", role: .destructive) { closing = true }
+            }
+            splitActions(available: allowSplit)
+        } label: {
+            Image(systemName: "ellipsis").frame(width: 44, height: 44)
+                .contentShape(Rectangle()).foregroundStyle(palette.secondary)
+        }
+        .accessibilityLabel("File options")
+    }
+
+    private func editor(allowSplit: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !model.tabs.isEmpty { tabs; divider }
+            if let file = model.file {
+                HStack(spacing: 0) {
+                    breadcrumb(file)
+                    Spacer(minLength: 4)
+                    if let filename = file.last, PreviewKind(filename: filename) != nil {
+                        chromeIcon("Open Preview", "eye") { openPreview(file) }
+                    }
+                    Button { model.run { try await model.save() } } label: {
+                        Text("Save").font(.subheadline).frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(palette.accent)
+                    .keyboardShortcut("s")
+                    fileOptions(file, allowSplit: allowSplit)
+                }.padding(.leading, 12)
+                divider
                 HStack(spacing: 0) {
                     pane(file, primary: true).frame(maxWidth: .infinity)
-                    if width != .compact, let secondary = model.secondary, secondary != file {
-                        Divider()
+                    if allowSplit, let secondary = model.secondary, secondary != file {
+                        Rectangle().fill(palette.separator).frame(width: 1)
                         pane(secondary, primary: false).frame(maxWidth: .infinity)
                     }
                 }
-                Divider()
-                HStack {
-                    Text(model.anyDirty ? "Unsaved changes" : "Saved")
-                    Spacer()
-                    Text("UTF-8 · " + ((file.last ?? "") as NSString).pathExtension.uppercased())
-                }.font(.caption.monospaced()).padding(8).background(.bar)
             } else {
                 VStack(spacing: 12) {
-                    Image(systemName: "doc.text").font(.largeTitle).foregroundStyle(.secondary)
-                    Text("Select a file").font(.title3.bold())
+                    Image(systemName: "doc.text").font(.largeTitle).foregroundStyle(palette.secondary)
+                    Text("Select a file").font(.title3.weight(.semibold))
                     if let project = model.project { Button("New File") { prompt(.create([project], false)) } }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(palette.editor)
+    }
+}
+
+private struct TabLabelStyle: LabelStyle {
+    let iconColor: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 6) {
+            configuration.icon.foregroundStyle(iconColor)
+            configuration.title
         }
     }
 }

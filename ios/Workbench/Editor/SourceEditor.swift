@@ -5,6 +5,9 @@ import UIKit
 private final class NumberedEditor: UITextView, NSLayoutManagerDelegate, NSTextStorageDelegate {
     private var starts = [0]
     private let gutter = LineGutter()
+    var gutterColor = UIColor.secondaryLabel {
+        didSet { gutter.setNeedsDisplay() }
+    }
     var folded: NSRange?
     private var markers: [(NSRange, UIView)] = []
 
@@ -18,6 +21,11 @@ private final class NumberedEditor: UITextView, NSLayoutManagerDelegate, NSTextS
             return (range, marker)
         }
         setNeedsLayout()
+    }
+
+    override func tintColorDidChange() {
+        super.tintColorDidChange()
+        markers.forEach { $0.1.backgroundColor = tintColor }
     }
 
     private var backingStore: NSTextStorage?
@@ -111,8 +119,8 @@ private final class NumberedEditor: UITextView, NSLayoutManagerDelegate, NSTextS
         let manager = layoutManager
         let glyphs = textStorage.length == 0 ? NSRange(location: 0, length: 0) : manager.glyphRange(forBoundingRect: visible, in: textContainer)
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: UIFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular),
-            .foregroundColor: UIColor.secondaryLabel
+            .font: UIFont.monospacedDigitSystemFont(ofSize: max(10, (font?.pointSize ?? 15) * 0.8), weight: .regular),
+            .foregroundColor: gutterColor
         ]
         func label(_ line: Int, _ y: CGFloat) {
             let header = folded.map { line < starts.count && NSLocationInRange(starts[line], $0) && !NSLocationInRange(starts[line - 1], $0) } ?? false
@@ -133,6 +141,18 @@ private final class NumberedEditor: UITextView, NSLayoutManagerDelegate, NSTextS
             }
         }
         if starts.last == textStorage.length { label(starts.count, manager.extraLineFragmentRect.minY) }
+    }
+
+    func cursor(at offset: Int) -> (line: Int, column: Int)? {
+        guard textStorage.length <= SourceEditor.highlightLimit, offset <= textStorage.length else { return nil }
+        var lower = 0
+        var upper = starts.count
+        while lower + 1 < upper {
+            let middle = (lower + upper) / 2
+            if starts[middle] <= offset { lower = middle }
+            else { upper = middle }
+        }
+        return (lower + 1, offset - starts[lower] + 1)
     }
 
     func setFold(_ range: NSRange?) {
@@ -173,9 +193,27 @@ struct SourceEditor: UIViewRepresentable {
     let onSelect: (NSRange) -> Void
     let size: Double
     let filename: String
-    let theme: String
     let primary: Bool
     let notify: (String) -> Void
+    let onCursor: ((Int, Int) -> Void)?
+    @Environment(\.workbenchEditorPalette) private var palette
+
+    init(symbols: String, text: String, selection: NSRange, revision: Int,
+         onEdit: @escaping (String, NSRange?, Int) -> Void, onSelect: @escaping (NSRange) -> Void,
+         size: Double, filename: String, primary: Bool, notify: @escaping (String) -> Void,
+         onCursor: ((Int, Int) -> Void)? = nil) {
+        self.symbols = symbols
+        self.text = text
+        self.selection = selection
+        self.revision = revision
+        self.onEdit = onEdit
+        self.onSelect = onSelect
+        self.size = size
+        self.filename = filename
+        self.primary = primary
+        self.notify = notify
+        self.onCursor = onCursor
+    }
 
     final class Coordinator: NSObject, UITextViewDelegate {
         weak var editor: UITextView?
@@ -409,6 +447,18 @@ struct SourceEditor: UIViewRepresentable {
 
         private var accessorySymbols: String?
 
+        private func updateAccessoryColors(_ bar: UIToolbar) {
+            bar.tintColor = parent.palette.uiColor(\.accent)
+            let appearance = UIToolbarAppearance()
+            appearance.configureWithOpaqueBackground()
+            appearance.backgroundColor = parent.palette.uiColor(\.toolbar)
+            appearance.shadowColor = parent.palette.uiColor(\.separator)
+            bar.standardAppearance = appearance
+            bar.compactAppearance = appearance
+            bar.scrollEdgeAppearance = appearance
+            bar.compactScrollEdgeAppearance = appearance
+        }
+
         func textViewShouldBeginEditing(_ view: UITextView) -> Bool {
             updateAccessory(view)
             return true
@@ -420,6 +470,7 @@ struct SourceEditor: UIViewRepresentable {
             accessorySymbols = symbols
             let bar = UIToolbar(frame: CGRect(x: 0, y: 0, width: max(view.bounds.width, 320), height: 44))
             bar.autoresizingMask = [.flexibleWidth]
+            updateAccessoryColors(bar)
             func item(_ title: String, _ action: @escaping () -> Void) -> UIBarButtonItem {
                 UIBarButtonItem(title: title, primaryAction: UIAction { _ in action() })
             }
@@ -458,19 +509,36 @@ struct SourceEditor: UIViewRepresentable {
         var parent: SourceEditor
         private var work: DispatchWorkItem?
         private var rendering = false
-        private var style = ""
+        private struct Style: Equatable {
+            let size: Double
+            let palette: WorkbenchPalette
+            let filename: String
+        }
+        private var style: Style?
+        private var renderedStyle: Style?
         private var appliedRevision: Int?
         private var renderedLarge: Bool?
         private var lastNativeSelection: NSRange?
+        private var lastCursor: (line: Int, column: Int)?
         init(_ parent: SourceEditor) { self.parent = parent }
+
+        private func reportCursor(_ view: UITextView, range: NSRange) {
+            guard let action = parent.onCursor,
+                  let cursor = (view as? NumberedEditor)?.cursor(at: range.location),
+                  lastCursor?.line != cursor.line || lastCursor?.column != cursor.column else { return }
+            lastCursor = cursor
+            action(cursor.line, cursor.column)
+        }
+
         func textViewDidChange(_ view: UITextView) {
             guard !rendering else { return }
             if !inserting { extraSelections.removeAll() }
             let range = view.markedTextRange == nil ? view.selectedRange : nil
             lastNativeSelection = range
             parent.onEdit(view.text, range, view.textStorage.length)
+            if let range { reportCursor(view, range: range) }
             let large = view.textStorage.length > SourceEditor.highlightLimit
-            if !large || renderedLarge != large { schedule(view) }
+            if !large || renderedLarge != large || renderedStyle != style { schedule(view) }
         }
         func textViewDidChangeSelection(_ view: UITextView) {
             guard !rendering, view.markedTextRange == nil else { return }
@@ -481,6 +549,7 @@ struct SourceEditor: UIViewRepresentable {
                 guard let self, let view, view.selectedRange == range,
                       self.parent.revision == revision, self.lastNativeSelection == range else { return }
                 self.parent.onSelect(range)
+                self.reportCursor(view, range: range)
             }
         }
         func update(_ view: UITextView) {
@@ -510,10 +579,33 @@ struct SourceEditor: UIViewRepresentable {
                         rendering = false
                     }
                     lastNativeSelection = range
+                    let revision = parent.revision
+                    DispatchQueue.main.async { [weak self, weak view] in
+                        guard let self, let view, view.selectedRange == range,
+                              self.parent.revision == revision else { return }
+                        self.reportCursor(view, range: range)
+                    }
                 }
             }
-            let key = "\(parent.size):\(parent.theme):\(view.traitCollection.userInterfaceStyle.rawValue):\(parent.filename)"
-            if key != style { style = key; schedule(view) }
+            let key = Style(size: parent.size, palette: parent.palette, filename: parent.filename)
+            if key != style {
+                style = key
+                applyChrome(view)
+                schedule(view)
+            }
+        }
+
+        func applyChrome(_ view: UITextView) {
+            let palette = parent.palette
+            view.overrideUserInterfaceStyle = palette.colors.dark ? .dark : .light
+            view.backgroundColor = palette.uiColor(\.editor)
+            view.tintColor = palette.uiColor(\.accent)
+            view.keyboardAppearance = palette.colors.dark ? .dark : .light
+            if let numbered = view as? NumberedEditor {
+                numbered.gutterColor = palette.uiColor(\.gutter)
+                numbered.textContainerInset.left = max(42, parent.size * 3)
+            }
+            if let bar = view.inputAccessoryView as? UIToolbar { updateAccessoryColors(bar) }
         }
         func schedule(_ view: UITextView) {
             work?.cancel()
@@ -526,11 +618,12 @@ struct SourceEditor: UIViewRepresentable {
         }
         private func highlight(_ view: UITextView) {
             let font = UIFont.monospacedSystemFont(ofSize: parent.size, weight: .regular)
-            let dark = parent.theme == "Dark" || (parent.theme == "System" && (view.superview?.traitCollection ?? view.traitCollection).userInterfaceStyle == .dark)
-            let foreground: UIColor = dark ? .white : .black
-            view.overrideUserInterfaceStyle = parent.theme == "Dark" ? .dark : parent.theme == "Light" ? .light : .unspecified
-            view.backgroundColor = dark ? UIColor(white: 0.1, alpha: 1) : .white
-            view.keyboardAppearance = dark ? .dark : .light
+            let palette = parent.palette
+            let foreground = palette.uiColor(\.primary)
+            let comment = palette.uiColor(\.comment)
+            let string = palette.uiColor(\.string)
+            let keyword = palette.uiColor(\.keyword)
+            let literal = palette.uiColor(\.literal)
             let storage = view.textStorage
             let full = NSRange(location: 0, length: storage.length)
             renderedLarge = full.length > SourceEditor.highlightLimit
@@ -541,16 +634,17 @@ struct SourceEditor: UIViewRepresentable {
                 for (range, kind) in CodeLex.tokens(view.text, filename: parent.filename) {
                     let color: UIColor
                     switch kind {
-                    case 1: color = dark ? UIColor(red: 0.55, green: 0.78, blue: 0.55, alpha: 1) : UIColor(red: 0.14, green: 0.43, blue: 0.18, alpha: 1)
-                    case 2: color = dark ? UIColor(red: 1, green: 0.72, blue: 0.53, alpha: 1) : UIColor(red: 0.62, green: 0.20, blue: 0.08, alpha: 1)
-                    case 3: color = dark ? UIColor(red: 0.78, green: 0.69, blue: 1, alpha: 1) : UIColor(red: 0.42, green: 0.16, blue: 0.67, alpha: 1)
-                    default: color = dark ? .systemTeal : UIColor(red: 0.06, green: 0.37, blue: 0.48, alpha: 1)
+                    case 1: color = comment
+                    case 2: color = string
+                    case 3: color = keyword
+                    default: color = literal
                     }
                     storage.addAttribute(.foregroundColor, value: color, range: range)
                 }
             }
             storage.endEditing()
             view.typingAttributes = [.font: font, .foregroundColor: foreground]
+            renderedStyle = style
             rendering = false
         }
     }
@@ -570,6 +664,7 @@ struct SourceEditor: UIViewRepresentable {
         view.spellCheckingType = .no
         view.alwaysBounceVertical = true
         view.font = .monospacedSystemFont(ofSize: size, weight: .regular)
+        view.textColor = palette.uiColor(\.primary)
         view.text = text
         (view as? NumberedEditor)?.configure()
         return view

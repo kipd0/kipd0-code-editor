@@ -82,6 +82,10 @@ jobs:
         run: |
           xcrun swiftc -warnings-as-errors Workbench/Editor/LiteralReplacement.swift EditorTests.swift -o "$RUNNER_TEMP/editor-tests"
           "$RUNNER_TEMP/editor-tests"
+      - name: Test workbench theme persistence and layout bounds
+        run: |
+          xcrun swiftc -warnings-as-errors Workbench/Settings/WorkbenchTheme.swift WorkbenchTests.swift -o "$RUNNER_TEMP/workbench-tests"
+          "$RUNNER_TEMP/workbench-tests"
       - name: Test GitHub transport on macOS
         run: GitHubTests/test.sh
       - name: Test preview resource isolation

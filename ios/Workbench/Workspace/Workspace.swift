@@ -45,6 +45,7 @@ final class Workspace: ObservableObject {
     // the native editor can distinguish them from its own delegate callbacks.
     @Published var externalNames: [String: String] = [:]
     let previewChanges = PassthroughSubject<[String], Never>()
+    let workingTreeChanges = PassthroughSubject<Void, Never>()
     private struct JournalWrite {
         let id: UUID
         let task: Task<Void, Never>
@@ -434,6 +435,7 @@ final class Workspace: ObservableObject {
             defer { writes[path] = nil; scheduleJournal(path) }
             await drainJournal(path)
             try await disk.save(buffer.text, path: path, baseline: buffer.baseline)
+            workingTreeChanges.send(())
             guard var current = buffers[path] else { return }
             objectWillChange.send()
             current.baseline = buffer.text
@@ -457,6 +459,7 @@ final class Workspace: ObservableObject {
             try await open(name)
         } else {
             tree[parent] = try await disk.entries(parent)
+            workingTreeChanges.send(())
             if !folder { try await load(path); previewChanges.send(path) }
         }
     }
@@ -484,6 +487,7 @@ final class Workspace: ObservableObject {
         } else {
             tree[parent] = try await disk.entries(parent)
             previewChanges.send(path)
+            workingTreeChanges.send(())
         }
     }
 }

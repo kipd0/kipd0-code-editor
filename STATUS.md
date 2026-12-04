@@ -27,7 +27,7 @@
 - [x] Build 10 — release candidate implementation on `milestone-10-release`.
 - [x] Build 10 — full CI and independent IPA succeeded at 818b629; owner reported 21/21 targeted new-feature/fix checks PASS.
 - [ ] Final release acceptance — comprehensive device regression, safety, accessibility, performance and compatibility coverage deferred until after owner-requested UI redesign.
-- [ ] Build 11 — UI redesign, separate working branch; design direction to be approved by owner before implementation.
+- [ ] Build 11 — owner-approved Graphite redesign in progress on `milestone-11-ui-redesign`.
 
 ## Implemented
 
@@ -625,6 +625,14 @@ Preserve Build 10 as the functional baseline. Prepare a separate `milestone-11-u
 
 Owner approved the previously illustrated Graphite main editor and requested documentation and a Codex implementation prompt. `milestone-11-ui-redesign` starts at `85e6da89fd3fe29a06eb9034f6c3d98e94b1b78c`, which records accepted Build 10 targeted tests. [Design specification](docs/UIRedesign.md) and [reconstructed visual reference](docs/media/workbench-graphite.svg) define the workbench, responsive layout, real tool integration, themes, remaining screens, checkpoints and acceptance. The owner-approved UI stage is now ready for implementation by the assigned agent; this documentation-only checkpoint does not change app code or claim new test results. Full-project physical regression remains pending until after the redesign. Use AGENTS.md checkpoint/CI handoff policy; no release or main merge authorized.
 
-- [ ] 11.1 Graphite workbench and theme system
+- [x] 11.1 Graphite workbench and theme system implemented; Apple build and device verification pending.
 - [ ] 11.2 Integrated development panels and navigation
 - [ ] 11.3 Library/settings, adaptive polish and final regression candidate
+
+### 11.1 · Graphite workbench and themes
+
+Started at `774c6e5` on `milestone-11-ui-redesign`. The accepted Build 10 full CI and independent IPA both succeeded at `818b629`. The shell now uses the approved Graphite palette, flat project toolbar, dedicated activity rail, a persisted resizable navigator, scrollable dirty/closable tabs, breadcrumbs and a full-width status bar. The compact explorer overlays the existing source editor. The status bar uses libgit2 and the native editor's line index. The current large-buffer fallback omits cursor coordinates. Existing saved appearance and explicit editor overrides are read from their original preferences. A new install defaults to Graphite. System, Midnight OLED, Xcode Light and Nord are available alongside Graphite.
+
+**Local checks.** Swift 6.1.2 passed the new UserDefaults/theme/layout and palette contrast checks (`swiftc -warnings-as-errors ios/Workbench/Settings/WorkbenchTheme.swift ios/WorkbenchTests.swift -o /tmp/kipd0-workbench-tests` then run that executable), frontend parsing of changed app sources, and `git diff --check`. The same deterministic tests are added to full macOS CI. Linux has no Apple SDK, simulator or iPad. Existing Git repository management closes the workspace through the save/discard guard before enabling branch changes.
+
+**Manual check.** On landscape iPad compare the toolbar, rail, explorer and tabs against the approved mockup. Resize/collapse Explorer, reopen the project, and check status after editing/saving and switching files. Select each theme, relaunch, and verify an upgrade from Build 10 retains prior appearance, font, tabs and recovery. Exercise the same actions in a narrow window and verify the editor retains an open document when the navigator appears and closes. Integrated terminal/build/sync/problems and final adaptive and device checks follow. Intermediate push uses the repository's existing `[skip ci]` convention.
