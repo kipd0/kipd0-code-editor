@@ -69,7 +69,7 @@ struct AnalysisSetup: View {
                     includeOpenRustFiles: includeTabs, restoreOnForeground: restoreOnForeground,
                     workspaceDirectory: workspaceDirectory)
                 if analysis.active { showEditor() }
-            }.disabled((try? LSPRoot(directory)) == nil || !hasPin || !hasLogin
+            }.disabled(resolving || (try? LSPRoot(directory)) == nil || !hasPin || !hasLogin
                        || server.shell == "PowerShell" || !rustTabs.contains { $0 == workspace.file })
             if !analysis.message.isEmpty { Text(analysis.message) }
         }

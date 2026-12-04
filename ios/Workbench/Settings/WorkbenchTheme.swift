@@ -120,9 +120,24 @@ struct WorkbenchColors: Equatable {
     )
 }
 
+enum PanePlacement: String {
+    case right, bottom
+}
+
 enum WorkbenchLayout {
     static let navigatorWidthKey = "explorerWidth"
     static let dockRatioKey = "workbench.dockRatio"
+    static let dockPlacementKey = "workbench.dockPlacement"
+    static let sideDockRatioKey = "workbench.sideDockRatio"
+    static let splitPlacementKey = "workbench.splitPlacement"
+    static let sideSplitRatioKey = "workbench.sideSplitRatio"
+    static let bottomSplitRatioKey = "workbench.bottomSplitRatio"
+    static let resizeHandle: CGFloat = 24
+    static let sideDockMinimum: CGFloat = 300
+    static let splitPaneWidth: CGFloat = 270
+    static let splitPaneHeight: CGFloat = 128
+    static let defaultSideDockRatio: CGFloat = 0.36
+    static let defaultSplitRatio: CGFloat = 0.5
     static let navigatorMinimum: CGFloat = 160
     static let navigatorMaximum: CGFloat = 340
     static let defaultNavigatorWidth: CGFloat = 208
@@ -145,6 +160,30 @@ enum WorkbenchLayout {
         let ratio = ratio.isFinite ? ratio : defaultDockRatio
         return max(minimum, min(availableHeight * ratio, maximum))
     }
+
+    static func sideDockWidth(_ ratio: CGFloat, availableWidth: CGFloat) -> CGFloat {
+        let maximum = min(availableWidth * 0.55, availableWidth - editorMinimum)
+        guard maximum >= sideDockMinimum else { return 0 }
+        let ratio = ratio.isFinite ? ratio : defaultSideDockRatio
+        return min(maximum, max(sideDockMinimum, availableWidth * ratio))
+    }
+
+    static func splitPlacement(_ preferred: PanePlacement, width: CGFloat, height: CGFloat) -> PanePlacement? {
+        let side = width >= 2 * splitPaneWidth + resizeHandle && height >= splitPaneHeight
+        let bottom = height >= 2 * splitPaneHeight + resizeHandle && width >= editorMinimum
+        switch preferred {
+        case .right: return side ? .right : bottom ? .bottom : nil
+        case .bottom: return bottom ? .bottom : side ? .right : nil
+        }
+    }
+
+    static func splitExtent(_ ratio: CGFloat, available: CGFloat, placement: PanePlacement) -> CGFloat {
+        let minimum = placement == .right ? splitPaneWidth : splitPaneHeight
+        guard available >= 2 * minimum else { return 0 }
+        let ratio = ratio.isFinite ? ratio : defaultSplitRatio
+        return min(available - minimum, max(minimum, available * ratio))
+    }
+
 }
 
 #if canImport(SwiftUI) && canImport(UIKit)

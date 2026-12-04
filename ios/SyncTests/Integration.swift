@@ -45,15 +45,22 @@ private struct Fixture {
                     local: URL? = nil, paced: Bool = false,
                     report: @escaping (String, OpaquePointer) -> Void = { _, _ in },
                     _ work: (SyncEngine) throws -> T) throws -> T {
+        try connected(paced: paced) { client in
+            let files = try SyncFiles(root: local ?? checkout, client: client, profileRoot: parent.path,
+                                      folder: folder, checkCancellation: {})
+            let store = try SyncStore(directory: metadata, workspace: ["project", files.localID],
+                                      endpoint: [profile, user, files.hostKey, files.destination])
+            return try work(SyncEngine(files: files, store: store, policy: override ?? policy, report: { report($0, client) }))
+        }
+    }
+
+    func connected<T>(paced: Bool = false, _ work: (OpaquePointer) throws -> T) throws -> T {
         guard let client = ws_new() else { throw SyncFailure("SSH allocation failed") }
         defer { ws_free(client) }
         var fingerprint = [UInt8](repeating: 0, count: 32)
         try require(ws_connect(client, "127.0.0.1", paced ? slowPort : port, &fingerprint) == nil && fingerprint == pin)
         try require(ws_auth(client, fingerprint, user, key, 1) == nil)
-        let files = try SyncFiles(root: local ?? checkout, client: client, profileRoot: parent.path, folder: folder, checkCancellation: {})
-        let store = try SyncStore(directory: metadata, workspace: ["project", files.localID],
-                                  endpoint: [profile, user, files.hostKey, files.destination])
-        return try work(SyncEngine(files: files, store: store, policy: override ?? policy, report: { report($0, client) }))
+        return try work(client)
     }
 
     func put(_ base: URL, _ path: String, _ bytes: Data) throws {
@@ -582,6 +589,21 @@ private struct Integration {
         }
         try f.fm.createSymbolicLink(at: f.parent.appendingPathComponent("alias"), withDestinationURL: f.root)
         try rejects("symlink sync root") { try f.session(folder: "alias") { _ = try $0.preview() } }
+        try f.connected { client in
+            let homeDepth = f.fm.homeDirectoryForCurrentUser.pathComponents.count
+            let relative = String(repeating: "../", count: homeDepth) + f.parent.path.dropFirst()
+            let resolved = try SyncFiles.resolveExistingWorkspace(client: client, profileRoot: relative, folder: "project")
+            try require(resolved.path == f.remote.resolvingSymlinksInPath().path)
+            try require(resolved.hostKey == f.pin.map { String(format: "%02x", $0) }.joined())
+            try rejects("resolve symlink workspace") {
+                _ = try SyncFiles.resolveExistingWorkspace(client: client, profileRoot: relative, folder: "alias")
+            }
+            try rejects("resolve missing workspace") {
+                _ = try SyncFiles.resolveExistingWorkspace(client: client, profileRoot: relative, folder: "never-created")
+            }
+            try require(!f.exists(f.parent, "never-created"))
+        }
+        print("PASS read-only relative workspace resolution, pin binding and symlink/missing-directory refusal")
         try f.put(f.checkout, "alias/file", "regular")
         try f.fm.createSymbolicLink(at: f.remote.appendingPathComponent("alias"), withDestinationURL: f.root)
         try f.session { engine in

@@ -191,7 +191,7 @@ struct SourceEditor: UIViewRepresentable {
     }
 
     let path: [String]
-    let onFocus: () -> Void
+    let onEditing: (Bool) -> Void
     let onActions: (ActionState) -> Void
     let symbols: String
     static let highlightLimit = 150_000
@@ -210,10 +210,10 @@ struct SourceEditor: UIViewRepresentable {
     init(symbols: String, text: String, selection: NSRange, revision: Int,
          onEdit: @escaping (String, NSRange?, Int) -> Void, onSelect: @escaping (NSRange) -> Void,
          size: Double, filename: String, primary: Bool, notify: @escaping (String) -> Void,
-         onCursor: ((Int, Int) -> Void)? = nil, path: [String], onFocus: @escaping () -> Void,
+         onCursor: ((Int, Int) -> Void)? = nil, path: [String], onEditing: @escaping (Bool) -> Void,
          onActions: @escaping (ActionState) -> Void) {
         self.path = path
-        self.onFocus = onFocus
+        self.onEditing = onEditing
         self.onActions = onActions
         self.symbols = symbols
         self.text = text
@@ -473,11 +473,14 @@ struct SourceEditor: UIViewRepresentable {
         }
 
         func textViewDidBeginEditing(_ view: UITextView) {
-            parent.onFocus()
+            parent.onEditing(true)
             reportActions(view)
         }
 
-        func textViewDidEndEditing(_ view: UITextView) { reportActions(view) }
+        func textViewDidEndEditing(_ view: UITextView) {
+            parent.onEditing(false)
+            reportActions(view)
+        }
 
         func textViewShouldBeginEditing(_ view: UITextView) -> Bool {
             updateAccessory(view)

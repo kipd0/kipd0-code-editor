@@ -186,6 +186,12 @@ struct WorkbenchView: View {
     @State private var rustTools = false
     @StateObject private var terminals = WorkbenchTerminals()
     @AppStorage(WorkbenchLayout.dockRatioKey) private var dockRatio = Double(WorkbenchLayout.defaultDockRatio)
+    @AppStorage(WorkbenchLayout.dockPlacementKey) private var dockPlacement = PanePlacement.bottom
+    @AppStorage(WorkbenchLayout.sideDockRatioKey) private var sideDockRatio = Double(WorkbenchLayout.defaultSideDockRatio)
+    @AppStorage(WorkbenchLayout.splitPlacementKey) private var splitPlacement = PanePlacement.right
+    @AppStorage(WorkbenchLayout.sideSplitRatioKey) private var sideSplitRatio = Double(WorkbenchLayout.defaultSplitRatio)
+    @AppStorage(WorkbenchLayout.bottomSplitRatioKey) private var bottomSplitRatio = Double(WorkbenchLayout.defaultSplitRatio)
+    @GestureState private var splitDrag: CGFloat = 0
     @AppStorage("workbench.dockTab") private var dockTab = WorkbenchDockTab.terminal
     @AppStorage("workbench.dockVisibility") private var dockVisibility = ""
     @GestureState private var dockDrag: CGFloat = 0
@@ -209,6 +215,8 @@ struct WorkbenchView: View {
     @State private var gitError: String?
     @State private var cursor: Cursor?
     @State private var focusedEditor: [String]?
+    @State private var editingSource: [String]?
+    @State private var visibleSplit: PanePlacement?
     @State private var editorActions: [[String]: SourceEditor.ActionState] = [:]
     @State private var rustSetup = false
     @State private var manageAfterRustSetup = false
@@ -333,6 +341,7 @@ struct WorkbenchView: View {
                 try await Task.sleep(nanoseconds: 180_000_000)
                 let matches = try await model.search(query, content: false)
                 try Task.checkCancellation()
+                guard toolbarSearchMode == .files, toolbarQuery == query else { return }
                 fileMatches = matches
                 fileSearchPending = false
             } catch is CancellationError {
@@ -371,6 +380,7 @@ struct WorkbenchView: View {
             gitError = nil
             cursor = nil
             focusedEditor = nil
+            editingSource = nil
             editorActions = [:]
         }
         .task(id: model.project.map { "\($0)/\(gitRefresh)" }) { await refreshGit() }
@@ -400,7 +410,10 @@ struct WorkbenchView: View {
             case .failure(let error): if (error as NSError).code != NSUserCancelledError { model.error = error.localizedDescription }
             }
         }
-        .onChange(of: model.file) { _ in focusedEditor = nil }
+        .onChange(of: model.file) { _ in
+            focusedEditor = nil
+            editingSource = nil
+        }
         .onChange(of: model.tabs) { tabs in editorActions = editorActions.filter { tabs.contains($0.key) } }
         .sheet(isPresented: $rustTools) {
             AnalysisPanel(analysis: model.analysis, reconnectServer: selectedServer)
@@ -534,11 +547,11 @@ struct WorkbenchView: View {
                     .accessibilityLabel("Projects")
                     .accessibilityValue(model.externalNames[project] ?? project)
                     .help("Switch project")
-                    .frame(maxWidth: detailed ? 175 : nil, alignment: .leading)
+                    .frame(maxWidth: detailed ? 175 : wide ? 120 : nil, alignment: .leading)
                     .layoutPriority(1)
                     Spacer(minLength: 6)
                     if wide {
-                        toolbarSearch.frame(maxWidth: 300)
+                        toolbarSearch.frame(minWidth: 160, maxWidth: 300)
                         Spacer(minLength: 6)
                     }
                     if model.busy { ProgressView().controlSize(.small).padding(.horizontal, 5) }
@@ -601,13 +614,15 @@ struct WorkbenchView: View {
     }
 
     private var compactDevelopmentButton: some View {
-        chromeIcon("Development Tools", "terminal") { toggleDock(dockTab, wide: false) }
+        chromeIcon("Development Tools", "terminal") {
+            if dockIsOpen(wide: false) && !compactExplorer && !previewExplorer { hideDock() }
+            else { revealDock(dockTab) }
+        }
             .accessibilityValue(dockIsOpen(wide: false) ? "Shown" : "Hidden")
     }
 
     private func workspaceMenu(wide: Bool) -> some View {
         Menu {
-            Button("Quick Open") { beginSearch("Quick Open") }.keyboardShortcut("p")
             Button("Project Search") { beginSearch("Project Search") }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
             if !wide {
@@ -630,7 +645,7 @@ struct WorkbenchView: View {
                 Button("Open Preview") { openPreview(file) }
             }
             if previewPath != nil { Button("Close Preview", action: closePreview) }
-            splitActions(available: width >= 650 && previewPath == nil)
+            splitActions(available: width >= 620 && previewPath == nil)
         } label: {
             Image(systemName: "rectangle.split.2x1").font(.system(size: 17))
                 .frame(width: 44, height: 44).contentShape(Rectangle()).foregroundStyle(palette.secondary)
@@ -649,18 +664,19 @@ struct WorkbenchView: View {
         gitRefresh += 1
     }
 
-    private func activityRail(wide: Bool, navigatorDrawer: Bool) -> some View {
+    private func activityRail(wide: Bool, navigatorDrawer: Bool, dockOpen: Bool) -> some View {
         VStack(spacing: 0) {
             ForEach(WorkbenchActivity.allCases, id: \.self) { activity in
                 let navigatorVisible = navigatorDrawer ? compactExplorer : (previewPath == nil ? sidebar : previewExplorer)
                 let selected = (navigator == activity && navigatorVisible) ||
-                    (dockIsOpen(wide: wide) && activity == .development)
+                    (dockOpen && activity == .development)
                 Button {
                     switch activity {
                     case .explorer: toggleExplorer(wide: wide, forceDrawer: navigatorDrawer)
                     case .search: beginSearch("Project Search")
                     case .git: showSourceControl(wide: wide && !navigatorDrawer)
-                    case .development: toggleDock(dockTab, wide: wide)
+                    case .development:
+                        if dockOpen { hideDock() } else { revealDock(dockTab) }
                     case .github: github = true
                     case .settings: settings = true
                     }
@@ -687,36 +703,58 @@ struct WorkbenchView: View {
     }
 
     private func splitNeedsNavigatorDrawer(width: CGFloat) -> Bool {
-        guard !zenMode, previewPath == nil, width >= 650, model.secondary != nil else { return false }
-        let preferred = WorkbenchLayout.navigatorWidth(explorerWidth + resizing, availableWidth: width)
-        return width - WorkbenchLayout.railWidth - preferred < 600
+        guard !zenMode, previewPath == nil, width >= 620 else { return false }
+        let navigatorWidth = WorkbenchLayout.navigatorWidth(explorerWidth + resizing, availableWidth: width)
+        let withoutRail = width - WorkbenchLayout.railWidth
+        let sideDock = dockPlacement == .right && dockIsOpen(wide: true) &&
+            WorkbenchLayout.sideDockWidth(sideDockRatio, availableWidth: withoutRail - WorkbenchLayout.resizeHandle) > 0
+        var minimum = WorkbenchLayout.editorMinimum
+        if model.secondary != nil && splitPlacement == .right {
+            minimum = 2 * WorkbenchLayout.splitPaneWidth + WorkbenchLayout.resizeHandle
+        }
+        if sideDock { minimum += WorkbenchLayout.sideDockMinimum + WorkbenchLayout.resizeHandle }
+        return (sideDock || model.secondary != nil) && withoutRail - navigatorWidth < minimum
     }
 
     private func projectWorkbench(_ project: String) -> some View {
         GeometryReader { geometry in
             let width = geometry.size.width
+            let height = geometry.size.height
             let wide = width >= 620
             let rail = wide && !zenMode
             let path = (zenMode ? nil : previewPath).flatMap { $0.first == project ? $0 : nil }
-            let canSplit = width >= 800
-            let full = path != nil && (previewFullscreen || !canSplit)
-            let previewWidth = full ? width - (wide ? WorkbenchLayout.railWidth : 0) : (width - WorkbenchLayout.railWidth) * 0.46
             let navigatorWidth = WorkbenchLayout.navigatorWidth(explorerWidth + resizing, availableWidth: width)
-            let fullEditorWidth = width - (rail ? WorkbenchLayout.railWidth : 0)
-            let canRequestSplit = path == nil && fullEditorWidth >= 600
-            let splitNeedsSpace = splitNeedsNavigatorDrawer(width: width)
-            let inline = rail && sidebar && path == nil && navigatorWidth > 0 && !splitNeedsSpace
-            let drawer = !zenMode && (path == nil ? (!wide || splitNeedsSpace) && compactExplorer : previewExplorer)
-            let editorWidth = fullEditorWidth - (inline ? navigatorWidth : 0)
-            let dockOpen = !zenMode && dockIsOpen(wide: wide) && !drawer && (!full || dockVisibility == "shown")
-            let editorHeight = geometry.size.height
-            let dockedHeight = WorkbenchLayout.dockHeight(dockRatio - (editorHeight > 0 ? dockDrag / editorHeight : 0),
-                                                        availableHeight: editorHeight)
-            let docked = wide && dockedHeight >= 132
-            let dockHeight = dockOpen ? (docked ? dockedHeight : editorHeight) : 0
+            let needsDrawer = splitNeedsNavigatorDrawer(width: width)
+            let inline = rail && sidebar && path == nil && navigatorWidth > 0 && !needsDrawer
+            let drawer = !zenMode && (path == nil ? (!wide || needsDrawer) && compactExplorer : previewExplorer)
+            let workspaceWidth = width - (rail ? WorkbenchLayout.railWidth : 0) - (inline ? navigatorWidth : 0)
+            let dockRequested = !zenMode && dockIsOpen(wide: wide) && !drawer
+            let handle = WorkbenchLayout.resizeHandle
+            let sideWidth = WorkbenchLayout.sideDockWidth(sideDockRatio, availableWidth: workspaceWidth - handle)
+            let bottomHeight = WorkbenchLayout.dockHeight(dockRatio, availableHeight: height - handle)
+            let placement: PanePlacement? = wide && dockPlacement == .right && sideWidth > 0 && height >= 220
+                ? .right : wide && bottomHeight >= 132 ? .bottom : nil
+            let editorWidthWithDock = workspaceWidth - (placement == .right ? sideWidth + handle : 0)
+            let dockOpen = dockRequested && !(wide && placement == nil && editingSource != nil) &&
+                (path == nil || dockVisibility == "shown" || (!previewFullscreen && editorWidthWithDock >= 752))
+            let dockAvailable = (placement == .right ? workspaceWidth : height) - handle
+            let preferredExtent = placement == .right ? sideWidth : bottomHeight
+            let extent = placement.map {
+                dockExtent(preferredExtent - dockDrag, available: dockAvailable, placement: $0)
+            } ?? 0
+            let side = dockOpen && placement == .right
+            let bottom = dockOpen && placement == .bottom
+            let editorWidth = side ? workspaceWidth - extent - handle : workspaceWidth
+            let editorHeight = bottom ? height - extent - handle : height
+            let canSplitPreview = editorWidth >= 752
+            let fullPreview = path != nil && (previewFullscreen || !canSplitPreview)
+            let previewWidth = fullPreview ? editorWidth : editorWidth * 0.46
+            let overlayDock = dockOpen && placement == nil
             HStack(spacing: 0) {
                 if rail {
-                    ScrollView(showsIndicators: false) { activityRail(wide: wide, navigatorDrawer: splitNeedsSpace) }
+                    ScrollView(showsIndicators: false) {
+                        activityRail(wide: wide, navigatorDrawer: needsDrawer, dockOpen: dockOpen)
+                    }
                         .disabled(model.busy)
                         .frame(width: WorkbenchLayout.railWidth)
                         .background(palette.activity)
@@ -728,28 +766,43 @@ struct WorkbenchView: View {
                             .zIndex(1)
                     }
                 }
-                editor(showSplit: canRequestSplit && editorWidth >= 600, width: editorWidth)
+                editor(wide: wide, width: editorWidth, height: editorHeight, previewing: path != nil)
                     .disabled(model.busy)
-                    .padding(.trailing, path == nil || full ? 0 : previewWidth)
-                    .accessibilityHidden(drawer || full || (dockOpen && !docked))
+                    .padding(.trailing, path == nil || fullPreview ? 0 : previewWidth)
+                    .accessibilityHidden(drawer || fullPreview || overlayDock)
                     .overlay(alignment: .trailing) {
                         if let path {
-                            PreviewPane(workspace: model, path: path, splitAvailable: canSplit, fullscreen: full) {
+                            PreviewPane(workspace: model, path: path, splitAvailable: canSplitPreview, fullscreen: fullPreview) {
                                 previewFullscreen.toggle()
                                 if previewFullscreen { dismissKeyboard() }
                             } close: { closePreview() }
                             .id(path)
                             .frame(width: previewWidth)
                             .overlay(alignment: .leading) {
-                                if !full { Rectangle().fill(palette.separator).frame(width: 1) }
+                                if !fullPreview { Rectangle().fill(palette.separator).frame(width: 1) }
                             }
-                            .accessibilityHidden(drawer || (dockOpen && !docked))
+                            .accessibilityHidden(drawer || overlayDock)
                         }
                     }
-                    .padding(.bottom, docked ? dockHeight : 0)
-                    .overlay(alignment: .bottom) {
-                        developmentDock(project, visible: dockOpen, height: dockHeight,
-                                        width: editorWidth, resizeWithin: docked ? editorHeight : nil)
+                    .padding(.trailing, side ? extent + handle : 0)
+                    .padding(.bottom, bottom ? extent + handle : 0)
+                    .overlay(alignment: side ? .trailing : .bottom) {
+                        developmentDock(project, visible: dockOpen, width: side ? extent : workspaceWidth, wide: wide)
+                            .frame(width: side ? extent : workspaceWidth, height: bottom ? extent : height)
+                            .clipped()
+                            .modifier(PaneVisibility(visible: dockOpen))
+                    }
+                    .overlay(alignment: side ? .trailing : .bottom) {
+                        if dockOpen, let placement {
+                            paneHandle(placement, label: side ? "Panel width" : "Panel height", drag: $dockDrag) { delta in
+                                let fraction = dockExtent(preferredExtent + delta, available: dockAvailable,
+                                                          placement: placement) / dockAvailable
+                                if placement == .right { sideDockRatio = fraction }
+                                else { dockRatio = fraction }
+                            }
+                            .padding(.trailing, side ? extent : 0)
+                            .padding(.bottom, bottom ? extent : 0)
+                        }
                     }
                     .overlay(alignment: .leading) {
                         if drawer {
@@ -809,7 +862,7 @@ struct WorkbenchView: View {
     }
 
     private func revealDock(_ tab: WorkbenchDockTab) {
-        if dockTab != tab { dismissKeyboard() }
+        if dockTab != tab || editingSource != nil { dismissKeyboard() }
         dockTab = tab
         dockVisibility = "shown"
         compactExplorer = false
@@ -819,11 +872,6 @@ struct WorkbenchView: View {
     private func hideDock() {
         dismissKeyboard()
         dockVisibility = "hidden"
-    }
-
-    private func toggleDock(_ tab: WorkbenchDockTab, wide: Bool) {
-        if dockTab == tab && dockIsOpen(wide: wide) && !previewExplorer && (previewPath == nil || dockVisibility == "shown") { hideDock() }
-        else { revealDock(tab) }
     }
 
     private func revealEditor() {
@@ -838,11 +886,10 @@ struct WorkbenchView: View {
         dockTab = tab
     }
 
-    private func developmentDock(_ project: String, visible: Bool, height: CGFloat,
-                                 width: CGFloat, resizeWithin availableHeight: CGFloat?) -> some View {
+    private func developmentDock(_ project: String, visible: Bool, width: CGFloat, wide: Bool) -> some View {
         let inlineTerminalControls = width >= 615 && dockTab == .terminal
         return VStack(spacing: 0) {
-            dockHeader(inlineTerminalControls: inlineTerminalControls)
+            dockHeader(inlineTerminalControls: inlineTerminalControls, wide: wide)
             divider
             ZStack {
                 if dockTab == .terminal && visible {
@@ -859,17 +906,9 @@ struct WorkbenchView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(palette.terminal)
-        .overlay(alignment: .top) {
-            if visible, let availableHeight { dockResizer(availableHeight) }
-        }
-        .frame(height: height)
-        .clipped()
-        .opacity(visible ? 1 : 0)
-        .accessibilityHidden(!visible)
-        .allowsHitTesting(visible)
     }
 
-    private func dockHeader(inlineTerminalControls: Bool) -> some View {
+    private func dockHeader(inlineTerminalControls: Bool, wide: Bool) -> some View {
         HStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -909,29 +948,58 @@ struct WorkbenchView: View {
             }
             .accessibilityLabel("Servers")
             .help("Select or manage servers")
+            if wide {
+                Menu {
+                    Button { dockPlacement = .right } label: {
+                        Label("Dock on Right", systemImage: dockPlacement == .right ? "checkmark" : "rectangle.righthalf.inset.filled")
+                    }
+                    Button { dockPlacement = .bottom } label: {
+                        Label("Dock at Bottom", systemImage: dockPlacement == .bottom ? "checkmark" : "rectangle.bottomthird.inset.filled")
+                    }
+                } label: {
+                    Image(systemName: "arrow.left.arrow.right.square")
+                        .frame(width: 44, height: 44).contentShape(Rectangle()).foregroundStyle(palette.secondary)
+                }
+                .accessibilityLabel("Dock placement")
+                .help("Move the development dock")
+            }
             chromeIcon("Hide Panel", "xmark", action: hideDock)
         }.background(palette.terminal)
     }
 
-    private func dockResizer(_ availableHeight: CGFloat) -> some View {
-        Capsule().fill(palette.secondary.opacity(0.55)).frame(width: 40, height: 3)
-            .frame(width: 88, height: 18)
+    private func paneHandle(_ placement: PanePlacement, label: String, drag: GestureState<CGFloat>,
+                            commit: @escaping (CGFloat) -> Void) -> some View {
+        let side = placement == .right
+        let thickness = WorkbenchLayout.resizeHandle
+        return palette.editor
+            .overlay {
+                Rectangle().fill(palette.separator)
+                    .frame(width: side ? 1 : nil, height: side ? nil : 1)
+            }
+            .overlay {
+                Capsule().fill(palette.secondary)
+                    .frame(width: side ? 3 : 40, height: side ? 40 : 3)
+            }
+            .frame(width: side ? thickness : nil, height: side ? nil : thickness)
             .contentShape(Rectangle())
-            .offset(y: -8)
             .gesture(DragGesture(coordinateSpace: .global)
-                .updating($dockDrag) { value, state, _ in state = value.translation.height }
-                .onEnded { updateDockRatio(by: -$0.translation.height / availableHeight, height: availableHeight) })
-            .accessibilityLabel("Panel height")
+                .updating(drag) { value, state, _ in state = side ? value.translation.width : value.translation.height }
+                .onEnded { commit(side ? -$0.translation.width : -$0.translation.height) })
+            .accessibilityLabel(label)
+            .accessibilityHint("Adjust the size of the pane")
             .accessibilityAdjustableAction { direction in
-                if direction == .increment || direction == .decrement {
-                    updateDockRatio(by: direction == .increment ? 0.05 : -0.05, height: availableHeight)
+                switch direction {
+                case .increment: commit(24)
+                case .decrement: commit(-24)
+                @unknown default: break
                 }
             }
     }
 
-    private func updateDockRatio(by change: CGFloat, height: CGFloat) {
-        guard height > 0 else { return }
-        dockRatio = WorkbenchLayout.dockHeight(dockRatio + change, availableHeight: height) / height
+    private func dockExtent(_ extent: CGFloat, available: CGFloat, placement: PanePlacement) -> CGFloat {
+        guard available > 0 else { return 0 }
+        if placement == .right { return WorkbenchLayout.sideDockWidth(extent / available, availableWidth: available) }
+        return WorkbenchLayout.dockHeight(extent / available, availableHeight: available)
     }
 
     @ViewBuilder
@@ -948,13 +1016,13 @@ struct WorkbenchView: View {
                     guard model.project == project, remotePanelID == id else { return }
                     buildLocations = locations
                 }, openBuildLocation: openBuildLocation, showEditor: revealEditor)
-                .modifier(DockVisibility(visible: visible && dockTab == .build))
+                .modifier(PaneVisibility(visible: visible && dockTab == .build))
                 SyncPanel(workspace: model, project: project, server: server, secret: .constant(""),
                           embedded: true, onSyncStatus: { state in
                     guard model.project == project, remotePanelID == id else { return }
                     syncStatus = state
                 })
-                .modifier(DockVisibility(visible: visible && dockTab == .sync))
+                .modifier(PaneVisibility(visible: visible && dockTab == .sync))
             }
             .id(id)
         } else if visible && (dockTab == .build || dockTab == .sync) {
@@ -1415,8 +1483,15 @@ struct WorkbenchView: View {
 
     private var toolbarSearch: some View {
         HStack(spacing: 8) {
-            Image(systemName: toolbarSearchMode == .commands ? "command" : "magnifyingglass")
-                .foregroundStyle(palette.secondary).accessibilityHidden(true)
+            Button { openToolbarSearch(.files) } label: {
+                Image(systemName: toolbarSearchMode == .commands ? "command" : "magnifyingglass")
+                    .foregroundStyle(palette.secondary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Quick Open")
+            .keyboardShortcut("p")
             ToolbarSearchField(query: $toolbarQuery, mode: toolbarSearchMode, palette: palette,
                                activate: {
                                    if toolbarSearchMode == nil { openToolbarSearch(.files) }
@@ -1426,7 +1501,6 @@ struct WorkbenchView: View {
                 chromeIcon("Dismiss search", "xmark", action: closeToolbarSearch)
             }
         }
-        .padding(.leading, 10)
         .background {
             RoundedRectangle(cornerRadius: 6).fill(palette.editor).padding(.vertical, 5)
         }
@@ -1457,7 +1531,7 @@ struct WorkbenchView: View {
     }
 
     private func toolbarResults(at field: CGRect, size: CGSize) -> some View {
-        let width = min(max(field.width, 290), size.width - 16)
+        let width = max(0, min(max(field.width, 290), size.width - 16))
         let left = max(8, min(field.minX, size.width - width - 8))
         let top = field.maxY + 3
         let count = toolbarSearchMode == .commands ? matchingCommands.count : fileMatches.count
@@ -1495,6 +1569,7 @@ struct WorkbenchView: View {
                     }.padding(4)
                 }
                 .onChange(of: selectedMatch) { proxy.scrollTo($0) }
+                .onChange(of: toolbarQuery) { _ in proxy.scrollTo(0, anchor: .top) }
             }
             .frame(width: width)
             .frame(height: max(0, min(height, size.height - top - 8)))
@@ -1580,7 +1655,9 @@ struct WorkbenchView: View {
         case .save: model.run { try await model.save() }
         case .toggleZen: zenMode.toggle()
         case .find, .goToLine, .projectSearch: beginSearch(command.title)
-        case .comment: focusedCommand(command.title, for: focusedEditor)
+        case .comment:
+            let path = visibleSplit != nil && focusedEditor == model.secondary ? focusedEditor : model.file
+            focusedCommand(command.title, for: path)
         default: editorCommand(command.title)
         }
     }
@@ -1809,7 +1886,10 @@ struct WorkbenchView: View {
                 HStack {
                     Text(path.dropFirst().joined(separator: "/")).font(.caption.monospaced()).lineLimit(1)
                     Spacer()
-                    Button { setSplit(nil) } label: { Image(systemName: "xmark") }.accessibilityLabel("Close split")
+                    if focusedEditor == path {
+                        Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(palette.accent)
+                            .accessibilityLabel("Active editor")
+                    }
                 }.padding(8)
             }
             SourceEditor(symbols: symbols, text: buffer?.text ?? "",
@@ -1822,8 +1902,14 @@ struct WorkbenchView: View {
                              guard primary, model.file == path else { return }
                              let location = Cursor(path: path, line: line, column: column)
                              if cursor != location { cursor = location }
-                         }, path: path, onFocus: { focusedEditor = path },
-                         onActions: { actions in
+                         }, path: path, onEditing: { editing in
+                             if editing {
+                                 focusedEditor = path
+                                 editingSource = path
+                             } else if editingSource == path {
+                                 editingSource = nil
+                             }
+                         }, onActions: { actions in
                              if editorActions[path] != actions { editorActions[path] = actions }
                          }).id(path)
             if primary && path.last?.hasSuffix(".rs") == true {
@@ -1852,7 +1938,19 @@ struct WorkbenchView: View {
     }
     @ViewBuilder
     private func splitActions(available: Bool) -> some View {
-        if model.secondary != nil { Button("Close Split") { setSplit(nil) } }
+        if model.secondary != nil {
+            Button("Close Split") { setSplit(nil) }
+            if available {
+                Section("Split placement") {
+                    Button { splitPlacement = .right } label: {
+                        Label("Place Split on Right", systemImage: splitPlacement == .right ? "checkmark" : "rectangle.split.2x1")
+                    }
+                    Button { splitPlacement = .bottom } label: {
+                        Label("Place Split Below", systemImage: splitPlacement == .bottom ? "checkmark" : "rectangle.split.1x2")
+                    }
+                }
+            }
+        }
         if available, let file = model.file {
             ForEach(model.tabs.filter { $0 != file }, id: \.self) { path in
                 Button("Split: \(path.last ?? "")") { setSplit(path) }
@@ -1976,8 +2074,10 @@ struct WorkbenchView: View {
             }
             chromeIcon("Undo", "arrow.uturn.backward") { focusedCommand("Undo", for: active) }
                 .disabled(actions?.canUndo != true)
+                .opacity(actions?.canUndo == true ? 1 : 0.45)
             chromeIcon("Redo", "arrow.uturn.forward") { focusedCommand("Redo", for: active) }
                 .disabled(actions?.canRedo != true)
+                .opacity(actions?.canRedo == true ? 1 : 0.45)
             chromeIcon("Toggle Comment", "text.line.first.and.arrowtriangle.forward") {
                 focusedCommand("Toggle Comment", for: active)
             }
@@ -1997,11 +2097,14 @@ struct WorkbenchView: View {
         }.fixedSize(horizontal: true, vertical: false)
     }
 
-    private func editor(showSplit: Bool, width: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+    private func editor(wide: Bool, width: CGFloat, height: CGFloat, previewing: Bool) -> some View {
+        let chromeHeight: CGFloat = !zenMode && !model.tabs.isEmpty ? 90 : 45
+        let placement = wide && !previewing && model.secondary != nil
+            ? WorkbenchLayout.splitPlacement(splitPlacement, width: width, height: height - chromeHeight) : nil
+        return VStack(alignment: .leading, spacing: 0) {
             if !zenMode && !model.tabs.isEmpty { tabs; divider }
             if let file = model.file {
-                let active = showSplit && focusedEditor == model.secondary ? (model.secondary ?? file) : file
+                let active = placement != nil && focusedEditor == model.secondary ? (model.secondary ?? file) : file
                 let actions = editorActions[active]
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 0) {
@@ -2022,11 +2125,29 @@ struct WorkbenchView: View {
                     }
                 }
                 divider
-                HStack(spacing: 0) {
-                    pane(file, primary: true).frame(maxWidth: .infinity)
-                    if showSplit, let secondary = model.secondary, secondary != file {
-                        Rectangle().fill(palette.separator).frame(width: 1)
-                        pane(secondary, primary: false).frame(maxWidth: .infinity)
+                GeometryReader { geometry in
+                    let axis = placement ?? .right
+                    let available = (axis == .right ? geometry.size.width : geometry.size.height)
+                        - WorkbenchLayout.resizeHandle
+                    let preference = axis == .right ? sideSplitRatio : bottomSplitRatio
+                    let preferred = WorkbenchLayout.splitExtent(preference, available: available, placement: axis)
+                    let extent = WorkbenchLayout.splitExtent(available > 0 ? (preferred - splitDrag) / available : 0,
+                                                            available: available, placement: axis)
+                    EditorPaneLayout(placement: placement, extent: extent) {
+                        pane(file, primary: true).clipped()
+                        if let secondary = model.secondary, secondary != file {
+                            pane(secondary, primary: false)
+                                .clipped()
+                                .modifier(PaneVisibility(visible: placement != nil))
+                        }
+                        if let placement {
+                            paneHandle(placement, label: placement == .right ? "Split width" : "Split height", drag: $splitDrag) { delta in
+                                let ratio = WorkbenchLayout.splitExtent((preferred + delta) / available,
+                                                                        available: available, placement: placement) / available
+                                if placement == .right { sideSplitRatio = ratio }
+                                else { bottomSplitRatio = ratio }
+                            }
+                        }
                     }
                 }
             } else {
@@ -2043,6 +2164,45 @@ struct WorkbenchView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.editor)
+        .onAppear { visibleSplit = placement }
+        .onChange(of: placement) {
+            visibleSplit = $0
+            if $0 == nil, let editingSource, editingSource == model.secondary { dismissKeyboard() }
+        }
+    }
+}
+
+// Changing axis keeps the same native text views mounted, including a temporarily hidden split.
+private struct EditorPaneLayout: Layout {
+    let placement: PanePlacement?
+    let extent: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let first = subviews.first else { return }
+        guard let placement, subviews.count == 3, extent > 0 else {
+            first.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
+            for subview in subviews.dropFirst() {
+                subview.place(at: bounds.origin, anchor: .topLeading, proposal: .zero)
+            }
+            return
+        }
+        let handle = WorkbenchLayout.resizeHandle
+        let side = placement == .right
+        let primary = side ? bounds.width - extent - handle : bounds.height - extent - handle
+        let primarySize = ProposedViewSize(width: side ? primary : bounds.width, height: side ? bounds.height : primary)
+        let secondarySize = ProposedViewSize(width: side ? extent : bounds.width, height: side ? bounds.height : extent)
+        let handleSize = ProposedViewSize(width: side ? handle : bounds.width, height: side ? bounds.height : handle)
+        first.place(at: bounds.origin, anchor: .topLeading, proposal: primarySize)
+        subviews[1].place(at: CGPoint(x: side ? bounds.minX + primary + handle : bounds.minX,
+                                     y: side ? bounds.minY : bounds.minY + primary + handle),
+                          anchor: .topLeading, proposal: secondarySize)
+        subviews[2].place(at: CGPoint(x: side ? bounds.minX + primary : bounds.minX,
+                                     y: side ? bounds.minY : bounds.minY + primary),
+                          anchor: .topLeading, proposal: handleSize)
     }
 }
 
@@ -2057,7 +2217,7 @@ private struct TabLabelStyle: LabelStyle {
     }
 }
 
-private struct DockVisibility: ViewModifier {
+private struct PaneVisibility: ViewModifier {
     let visible: Bool
 
     func body(content: Content) -> some View {
