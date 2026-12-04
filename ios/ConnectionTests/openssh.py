@@ -183,6 +183,40 @@ Subsystem sftp internal-sftp
                 free(client)
 
         key = (folder/'identity').read_bytes()
+        ready_type = c.CFUNCTYPE(None, P, I)
+        forward = bind('ws_forward', S, P, I, ready_type, P)
+        with session() as client, socket.socket() as web:
+            assert auth(client, fingerprint, USER, key, 1) is None
+            web.bind(('127.0.0.1', 0))
+            web.listen()
+            opened = threading.Event()
+            ports = []
+
+            @ready_type
+            def ready(_, local):
+                ports.append(local)
+                opened.set()
+
+            worker = threading.Thread(target=forward, args=(client, web.getsockname()[1], ready, None))
+            worker.start()
+            try:
+                assert opened.wait(5)
+                with socket.create_connection(('127.0.0.1', ports[0]), 5) as browser:
+                    browser.sendall(b'GET / HTTP/1.0\r\n\r\n')
+                    web.settimeout(5)
+                    remote, _ = web.accept()
+                    with remote:
+                        remote.settimeout(5)
+                        assert remote.recv(1024).startswith(b'GET /')
+                        remote.sendall(b'HTTP/1.0 200 OK\r\n\r\npreview')
+                    with browser.makefile('rb') as reply:
+                        assert reply.read().endswith(b'preview')
+            finally:
+                cancel(client)
+                worker.join(5)
+            assert not worker.is_alive()
+            assert socket.socket().connect_ex(('127.0.0.1', ports[0])) != 0
+            print('PASS direct-tcpip HTTP response and listener cancellation')
         with session() as client:
             assert auth(client, bytes(32), USER, key, 1)
             assert auth(client, fingerprint, USER, b'invalid', 1)

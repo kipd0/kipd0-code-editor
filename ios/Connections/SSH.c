@@ -111,7 +111,8 @@ const char *ws_command(WSClient *c, const char *command, int pty, int *status,
 }
 const char *ws_command_wake(WSClient *c, const char *command, int pty, int *status,
                             WSOutput output, WSInput input, void *context, int wake_fd) {
-    if(pty) {
+    int terminal = pty == WS_PTY_SHELL || pty == WS_PTY_EXEC;
+    if(terminal) {
         int enabled = 1;
         setsockopt(c->fd, IPPROTO_TCP, TCP_NODELAY, &enabled, sizeof(enabled));
     }
@@ -119,7 +120,7 @@ const char *ws_command_wake(WSClient *c, const char *command, int pty, int *stat
     LIBSSH2_CHANNEL *ch = libssh2_channel_open_session(c->session);
     if(!ch) return "Server refused a session.";
     const char *err = "Remote channel failed or disconnected.";
-    if(pty && libssh2_channel_request_pty(ch, "xterm-256color")) goto done;
+    if(terminal && libssh2_channel_request_pty(ch, "xterm-256color")) goto done;
     if(pty == WS_PTY_SHELL ? libssh2_channel_shell(ch) : libssh2_channel_exec(ch, command)) goto done;
     if(!pty && libssh2_channel_send_eof(ch)) goto done;
     libssh2_session_set_blocking(c->session, 0);
@@ -317,4 +318,105 @@ done:
     if(*temp) libssh2_sftp_unlink(fs, temp);
     libssh2_sftp_shutdown(fs);
     return err;
+}
+
+// A single authenticated worker owns the listener and all direct-tcpip channels.
+// Limit concurrent browser connections and buffer only one downstream chunk each.
+typedef struct {
+    int fd, input_eof;
+    LIBSSH2_CHANNEL *channel;
+    char data[16384];
+    size_t offset, length;
+} ForwardPeer;
+
+static void forward_close(ForwardPeer *p) {
+    close(p->fd);
+    libssh2_channel_free(p->channel);
+    p->channel = NULL;
+}
+
+static int forward_step(WSClient *c, ForwardPeer *p) {
+    char upload[8192];
+    if(!p->input_eof) {
+        ssize_t n = recv(p->fd, upload, sizeof(upload), 0);
+        if(n == 0) {
+            p->input_eof = 1;
+            if(libssh2_channel_send_eof(p->channel)) return -1;
+        } else if(n > 0) {
+            for(ssize_t i = 0; i < n;) {
+                ssize_t written = libssh2_channel_write(p->channel, upload + i, (size_t)(n-i));
+                if(written <= 0) return -1;
+                i += written;
+            }
+        } else if(errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) return -1;
+    }
+    if(!p->length) {
+        libssh2_session_set_blocking(c->session, 0);
+        ssize_t n = libssh2_channel_read(p->channel, p->data, sizeof(p->data));
+        libssh2_session_set_blocking(c->session, 1);
+        if(n == LIBSSH2_ERROR_EAGAIN) return 0;
+        if(n <= 0) return -1;
+        p->length = (size_t)n;
+        p->offset = 0;
+    }
+    ssize_t sent = send(p->fd, p->data + p->offset, p->length, MSG_NOSIGNAL);
+    if(sent > 0) { p->offset += (size_t)sent; p->length -= (size_t)sent; }
+    else if(sent == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) return -1;
+    return 0;
+}
+
+const char *ws_forward(WSClient *c, int port, WSPortReady ready, void *ctx) {
+    if(!c->authenticated || port < 1 || port > 65535 || !ready) return "Invalid forwarding session.";
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    if(listener < 0) return "Cannot create preview listener.";
+    struct sockaddr_in local = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t size = sizeof(local);
+    const char *error = "Cannot bind local preview port.";
+    enum { slots = 8 };
+    ForwardPeer peers[slots] = {0};
+    if(bind(listener, (struct sockaddr *)&local, size) || listen(listener, slots) ||
+       getsockname(listener, (struct sockaddr *)&local, &size) || fcntl(listener, F_SETFL, O_NONBLOCK)) goto done;
+    ready(ctx, ntohs(local.sin_port));
+    error = "Preview SSH session disconnected.";
+    for(;;) {
+        struct pollfd fds[2 + slots] = {{listener, POLLIN, 0}, {c->fd, POLLIN, 0}};
+        int active = 0;
+        for(int i = 0; i < slots; ++i) {
+            ForwardPeer *p = &peers[i];
+            fds[i+2].fd = p->channel ? p->fd : -1;
+            if(p->channel) {
+                ++active;
+                fds[i+2].events = (p->input_eof ? 0 : POLLIN) | (p->length ? POLLOUT : 0);
+            }
+        }
+        if(!active) fds[1].fd = -1;
+        if(poll(fds, slots+2, active ? 20 : 1000) < 0) { if(errno == EINTR) continue; break; }
+        pthread_mutex_lock(&c->lock);
+        int cancelled = c->cancelled;
+        pthread_mutex_unlock(&c->lock);
+        if(cancelled || (fds[1].revents & (POLLHUP | POLLERR | POLLNVAL))) break;
+        if(!active || (fds[1].revents & POLLIN)) {
+            char byte;
+            ssize_t peek = recv(c->fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
+            if(peek == 0 || (peek < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)) break;
+        }
+        if(fds[0].revents & POLLIN) {
+            int fd = accept(listener, NULL, NULL);
+            if(fd >= 0) {
+                int i = 0;
+                while(i < slots && peers[i].channel) ++i;
+                if(i < slots && !fcntl(fd, F_SETFL, O_NONBLOCK)) {
+                    LIBSSH2_CHANNEL *ch = libssh2_channel_direct_tcpip_ex(c->session, "127.0.0.1", port, "127.0.0.1", 0);
+                    if(!ch) { close(fd); error = "SSH server refused the loopback destination."; break; }
+                    peers[i] = (ForwardPeer){ .fd = fd, .channel = ch };
+                } else close(fd);
+            }
+        }
+        for(int i = 0; i < slots; ++i)
+            if(peers[i].channel && forward_step(c, &peers[i]) < 0) forward_close(&peers[i]);
+    }
+done:
+    close(listener);
+    for(int i = 0; i < slots; ++i) if(peers[i].channel) forward_close(&peers[i]);
+    return error;
 }

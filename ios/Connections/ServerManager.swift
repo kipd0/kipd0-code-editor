@@ -232,6 +232,7 @@ private struct ServerDetail: View {
                 Button("Remote Builds…") { building = true }.disabled(job != nil)
                 Button("Batch Sync…") { syncing = true }.disabled(job != nil)
             }
+            NavigationLink("Remote web preview") { ForwardPreview(server: server, secret: secret) }
             Section("Remote terminal") {
                 Button("New SSH Terminal") {
                     openTerminal()
