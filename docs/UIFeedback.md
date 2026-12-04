@@ -9,3 +9,30 @@ Collect physical iPad feedback here before implementing the fixes together. Pres
 - Requested behavior: the toolbar search itself is editable; typing immediately displays matching project filenames in a compact list anchored below the field, similar to the iPad Spotlight interaction shown by the owner. No separate full-size search window or duplicate search field on regular-width iPad.
 - Acceptance: focus the original field with one tap; type a partial filename and show live filtered matches including filename and relative path to distinguish duplicates; select a result to open the file via existing unsaved-change protection; close the list when a result is selected or dismissed (Escape/outside tap); preserve the workspace behind it. Reuse existing local quick-open search and limits, with no network dependency. Support touch and hardware keyboard selection, and adapt the same single-field experience to compact widths. Preserve existing separate project-content search and command palette capabilities; the toolbar label should accurately describe supported searches.
 - Reference: owner supplied screenshots of current Quick Open sheet and native iPad Spotlight results. Screenshots remain in the conversation and are not uploaded to the repository.
+
+## UI-002 — Inline command palette with pinned commands
+
+- Status: Open. Priority: Medium.
+- Current behavior: the toolbar command palette opens a large separate sheet.
+- Requested behavior: use a compact anchored scrollable menu like the Run dropdown, leaving the workspace visible. Keep live command filtering, touch and keyboard execution, and dismissal. Long-press a command to pin/unpin it; pinned commands appear first and persist across opens/relaunches. Use real command identifiers and preserve existing actions and shortcuts. Provide accessible pin/unpin alternatives; long-press must not execute the command.
+
+## UI-003 — Consolidate duplicate development-tool entry points
+
+- Status: Open. Priority: Medium.
+- Owner report (first screenshot): Terminal, Servers and Build & Run activity-rail buttons and the toolbar Run menu all open the same bottom dock/window (Problems, Terminal, Build Output, Sync). Multiple buttons for the same destination are unnecessary.
+- Requested behavior: retain just one dedicated button for opening the shared development dock; remove redundant visible launchers for that same window. Preserve every actual tool and operation, including real terminal, server management, Run, Test, Sync & Build, Batch Sync, problems and build output. Make each reachable inside the consolidated interface, and retain safe sync/build reviews, profile selection and existing shortcuts. Suggested placement (implementation decision, not explicitly selected by owner): one clearly labeled development-tools entry in the activity rail, with run/test/build/sync actions within the shared panel; keep separately reachable server configuration inside it. Do not remove functional capabilities simply to reduce buttons.
+- Acceptance: no redundant buttons opening the same dock in the main chrome; all prior operations remain reachable and perform their real actions; panel tabs and session state remain usable.
+
+## UI-004 — Surface frequent editor actions and remove duplicate split entries
+
+- Status: Open. Priority: Medium.
+- Owner report (second screenshot): Undo, Redo and Toggle Comment are buried in the editor overflow menu, despite frequent use. Split: <filename> entries duplicate the dedicated split button in the main toolbar.
+- Requested behavior: move Undo, Redo and Toggle Comment out of the overflow into directly accessible compact editor controls (suggested placement: near Save in the editor breadcrumb/action row). Remove split entries from the editor overflow; the existing dedicated split control handles all split selection/closing. Preserve keyboard shortcuts, undo history, focus/selection and the active editor pane; show appropriate disabled state where unavailable. Do not remove other overflow actions.
+- Acceptance: all three common actions work in one tap on an active editable file, with no menu opening; split remains fully accessible through its dedicated control; compact widths adapt without clipping or making essential actions unreachable.
+
+## UI-005 — Remove duplicate Settings button
+
+- Status: Open. Priority: Medium.
+- Owner report (third screenshot): both top-toolbar gear and left activity-rail gear open the same Settings screen.
+- Requested behavior: keep only one visible Settings entry in the normal workspace chrome. Suggested placement (not explicitly selected by owner): retain the activity-rail gear and remove the top-toolbar duplicate; compact layouts must still provide Settings access. Preserve all settings and existing keyboard/accessible navigation.
+- Acceptance: exactly one normal visible Settings button on regular-width iPad, opening the existing fully functional Settings screen.
