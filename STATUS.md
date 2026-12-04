@@ -11,7 +11,8 @@
 - [x] Build 05 — owner-approved working checkpoint; 9/9 essential physical iPad checks reported PASS, independent IPA and Linux SSH/sync CI passed (different revisions; see handoff).
 - [ ] Build 05 — full CI acceptance pending: persistent simulator autosave UI test failure; detailed device recovery integrity coverage outstanding.
 - [x] Build 06 — remote build implementation and local OpenSSH integration tests.
-- [ ] Build 06 — final macOS CI, unsigned device IPA and owner device acceptance pending.
+- [x] Build 06 — owner-approved working checkpoint; all 16 essential physical iPad checks reported PASS; independent IPA and deterministic SSH/sync/build, Git and storage CI checks passed.
+- [ ] Build 06 — full macOS CI acceptance pending; prior simulator autosave-switch timeout remains unresolved (see handoff).
 - [ ] Builds 07–10 deferred
 
 ## Implemented
@@ -318,3 +319,18 @@ The panel streams the latest 64 KiB of combined terminal output. It retains 30 h
 **Changed areas.** The gate and panel are in `ios/Sync/`. Command construction, output, diagnostics and history are in `ios/Build/RemoteBuild.swift`. The SSH exec mode and server entry point are in `ios/Connections/`. The editor handoff is in `ios/Workbench/WorkbenchView.swift`. Other changes cover Xcode source registration, `ios/SyncTests/`, the independent IPA branch filter, this status and the manual guide.
 
 **Owner acceptance pending.** Sign the independent IPA for the final commit and follow the device checklist. Record device, server, commit and each result, including Files export, tap-to-line navigation, cache retention, interruption, dirty-buffer safety and regression checks. Native Windows, macOS, WSL, Termux and physical iPad/iPhone execution need verification on this revision. No Build 06 IPA or final CI result was verified locally. The last verified independent IPA is the Build 05 artifact linked above. [Device checklist](docs/RemoteBuilds.md#device-acceptance) · [Full CI](https://github.com/kipd0/kipd0-code-editor/actions/workflows/ios.yml?query=branch%3Amilestone-6-remote-builds) · [Independent unsigned IPA](https://github.com/kipd0/kipd0-code-editor/actions/workflows/ipa-only.yml?query=branch%3Amilestone-6-remote-builds)
+
+
+### Build 06 physical iPad acceptance and checkpoint handoff — 2026-12-04
+
+The owner reported **16/16 essential physical iPad checks PASS**, zero failed, and authorized updating this record, merging the working checkpoint into main and creating the Build 07 branch. These are owner-reported results, not independently observed hardware tests. The exact installed IPA hash, server OS/toolchain and device model were not supplied. The latest available successful independent IPA is for `8bd0ae2145dd4cccbdae03003744a6417c79d616` ([IPA-only run](https://github.com/kipd0/kipd0-code-editor/actions/runs/47271779193), [artifact](https://github.com/kipd0/kipd0-code-editor/actions/runs/47271779193/artifacts/15811970430)); the preceding `88bb8ac96a24e26cfbce3c65db1278e3ad71f8c9` also has a successful independent IPA. Do not infer which binary was tested.
+
+- Compilation and execution (4/4): first build, run, test, live output.
+- Synchronization (3/3): unchanged build, offline editing, cache preservation.
+- Compilation errors (3/3): error detection, error navigation, recovery.
+- Artifacts and persistence (3/3): artifact export, build history, profile persistence.
+- Cancellation and safety (3/3): cancel command, connection loss, conflict protection.
+
+**CI independently inspected:** latest full run [47271779235](https://github.com/kipd0/kipd0-code-editor/actions/runs/47271779235) at `8bd0ae2` was still in progress at verification. The Linux OpenSSH job passed; the macOS job had passed pinned libgit2 preparation, disposable Git integration and storage tests, with SSH preparation and simulator testing not yet complete. The independent device archive and artifact upload succeeded. The preceding full run [47259845573](https://github.com/kipd0/kipd0-code-editor/actions/runs/47259845573) passed OpenSSH and deterministic Git/storage checks; the simulator `PersistenceTests.testEditSaveAndRestore` failed at line 77 on the same autosave-switch wait as Build 05, while the other simulator test passed. This is an unresolved UI failure, not proven automation-only. Keep full CI enabled and investigate before release; actual data loss, save/recovery regressions, or security failures remain blockers. Do not mark full CI passed until verified.
+
+The latest commit also implements owner-requested scoped Reset Sync History in Batch Sync and Remote Builds; its Linux integration coverage passed in the latest OpenSSH job, including stale case-only baseline reset and refusal while recovery is pending. This specific UI action was not among the 16 reported physical tests. Remaining device coverage includes the extended RemoteBuilds.md cases (artifact hash and rejection cases, dirty/stale/recovery gates, concurrent operations, nested paths, additional profile/server switching, full regression checks) and cross-platform/physical iPhone execution. No full release acceptance is claimed. The owner authorizes checkpoint advancement under the previously documented device-first policy. Build 07 is Preview (offline HTML/CSS/JS, console, isolated preview, split/fullscreen and feasible secondary formats); do not proceed beyond that scope. Preserve existing behavior and mandatory tests. Retain all milestone branches.
