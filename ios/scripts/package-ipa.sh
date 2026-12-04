@@ -14,7 +14,7 @@ test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")" = Work
 for key in UIFileSharingEnabled LSSupportsOpeningDocumentsInPlace; do
     test "$(/usr/libexec/PlistBuddy -c "Print :$key" "$plist")" = true
 done
-xcrun lipo -verify_arch arm64 "$binary"
+xcrun lipo "$binary" -verify_arch arm64
 xcrun vtool -show-build "$binary" | awk '$1 == "platform" && $2 == "IOS" { device=1 } END { exit !device }'
 
 # A strong dependency on the Swift WebKit overlay caused a dyld launch abort.
