@@ -7,6 +7,8 @@ import hashlib
 import os
 import pathlib
 import pwd
+import queue
+import shlex
 import resource
 import select
 import statistics
@@ -288,16 +290,16 @@ Subsystem sftp internal-sftp
                 reader, writer = os.pipe()
                 idle = threading.Event()
                 echoed = threading.Event()
-                queue = []
+                pending_keys = []
                 received = bytearray()
                 samples = []
 
                 @IN
                 def read_input(_, buf, size, cols, rows):
-                    if not queue:
+                    if not pending_keys:
                         idle.set()
                         return 0
-                    data = queue.pop(0)
+                    data = pending_keys.pop(0)
                     c.memmove(buf, data, len(data))
                     return len(data)
 
@@ -314,7 +316,7 @@ Subsystem sftp internal-sftp
                             break
                         time.sleep(.007)
                         started = time.monotonic()
-                        queue.append(b'# LATENCY\n')
+                        pending_keys.append(b'# LATENCY\n')
                         if use_wake:
                             os.write(writer, b'x')
                         if not echoed.wait(3):
@@ -325,7 +327,7 @@ Subsystem sftp internal-sftp
                         # Let remaining prompt output settle before the next key.
                         time.sleep(.03)
                         idle.set()
-                    queue.append(b'exit\n')
+                    pending_keys.append(b'exit\n')
                     os.write(writer, b'x')
 
                 producer = threading.Thread(target=type_lines)
@@ -373,6 +375,89 @@ Subsystem sftp internal-sftp
             assert files(client, os.fsencode(root), b'interrupted', 2, payload, len(payload), entry, out, None)
             assert not (root/'interrupted').exists()
             print('PASS interrupted upload left destination unpublished')
+        # Hold the first renderer acknowledgement. A simulated key must
+        # reach the real foreground PTY before we let any more output through.
+        with session() as client:
+            assert auth(client, fingerprint, USER, key, 1) is None
+            ready_type = c.CFUNCTYPE(I, P)
+            flow = bind('ws_command_flow', S, P, S, I, c.POINTER(I), OUT, IN, P, I, ready_type)
+            gate = threading.Event()
+            gate.set()
+            keys, chunks = queue.SimpleQueue(), queue.SimpleQueue()
+            marker = folder/'terminal-input'
+            text = (
+                'stty -echo; printf "WAITING\\n"; IFS= read -r line; '
+                f'{{ printf "%s\\n" "$line"; stty size; }} > {shlex.quote(str(marker))}; '
+                'printf "ECHO:%s\\n" "$line"; exit 23'
+            ).encode()
+            status = I(-1)
+            results = []
+            reader, writer = os.pipe()
+
+            @ready_type
+            def can_read(_):
+                return gate.is_set()
+
+            @OUT
+            def render(_, buf, size, stream):
+                gate.clear()
+                chunks.put(c.string_at(buf, size))
+
+            @IN
+            def read_keys(_, buf, size, cols, rows):
+                try:
+                    data = keys.get_nowait()
+                except queue.Empty:
+                    return 0
+                cols[0], rows[0] = 100, 32
+                c.memmove(buf, data, len(data))
+                return len(data)
+
+            def acknowledge():
+                gate.set()
+                os.write(writer, b'x')
+
+            def run_terminal():
+                results.append(flow(client, text, 2, c.byref(status), render, read_keys, None, reader, can_read))
+
+            worker = threading.Thread(target=run_terminal)
+            worker.start()
+            try:
+                screen = chunks.get(timeout=5)
+                while b'WAITING' not in screen and len(screen) < 1024:
+                    acknowledge()
+                    screen += chunks.get(timeout=5)
+                assert b'WAITING' in screen
+                keys.put(b'typing while rendering\n')
+                os.write(writer, b'x')
+                deadline = time.monotonic() + 3
+                expected = b'typing while rendering\n32 100\n'
+                observed = b''
+                while time.monotonic() < deadline and observed != expected:
+                    if marker.exists():
+                        observed = marker.read_bytes()
+                    time.sleep(.01)
+                assert observed == expected, ('Input or resize stalled behind the renderer', observed)
+                assert chunks.empty() and worker.is_alive(), 'Output escaped renderer flow control'
+
+                deadline = time.monotonic() + 5
+                acknowledge()
+                while worker.is_alive() and time.monotonic() < deadline:
+                    try:
+                        screen += chunks.get(timeout=.1)
+                        assert worker.is_alive(), 'PTY exited before the last render acknowledgement'
+                        acknowledge()
+                    except queue.Empty:
+                        continue
+                worker.join(1)
+                assert not worker.is_alive() and results == [None] and status.value == 23
+                assert b'ECHO:typing while rendering' in screen
+            finally:
+                cancel(client)
+                worker.join(5)
+                os.close(reader)
+                os.close(writer)
+            print('PASS PTY accepts input and resize while rendering is stalled, preserves output order and waits for final acknowledgement')
         if sync_driver:
             with slow_link(port) as slow_port:
                 subprocess.run([sync_driver, str(folder), str(port), USER.decode(), str(slow_port)], check=True)

@@ -112,6 +112,11 @@ const char *ws_command(WSClient *c, const char *command, int pty, int *status,
 }
 const char *ws_command_wake(WSClient *c, const char *command, int pty, int *status,
                             WSOutput output, WSInput input, void *context, int wake_fd) {
+    return ws_command_flow(c, command, pty, status, output, input, context, wake_fd, NULL);
+}
+
+const char *ws_command_flow(WSClient *c, const char *command, int pty, int *status,
+                            WSOutput output, WSInput input, void *context, int wake_fd, WSReadReady read_ready) {
     int terminal = pty == WS_PTY_SHELL || pty == WS_PTY_EXEC;
     if(terminal) {
         int enabled = 1;
@@ -130,12 +135,17 @@ const char *ws_command_wake(WSClient *c, const char *command, int pty, int *stat
     int cols = 0, rows = 0;
     for(;;) {
         int progress = 0;
-        for(int stream = 0; stream <= 1; ++stream) {
+        int can_read = !read_ready || read_ready(context);
+        for(int stream = 0; can_read && stream <= 1; ++stream) {
             ssize_t n = libssh2_channel_read_ex(ch, stream, (char *)incoming, sizeof(incoming));
-            if(n > 0) { output(context, incoming, n, stream); progress = 1; }
-            else if(n < 0 && n != LIBSSH2_ERROR_EAGAIN) goto done;
+            if(n > 0) {
+                output(context, incoming, n, stream);
+                can_read = !read_ready || read_ready(context);
+                progress = 1;
+            } else if(n < 0 && n != LIBSSH2_ERROR_EAGAIN) goto done;
         }
-        if(!progress && libssh2_channel_eof(ch)) break;
+        // Acknowledge the last rendered bytes before reporting a normal exit.
+        if(!progress && can_read && libssh2_channel_eof(ch)) break;
         if(pty && !pending && !cols) {
             pending = input(context, outgoing, sizeof(outgoing), &cols, &rows);
             if(pending > sizeof(outgoing)) goto done;
@@ -143,7 +153,7 @@ const char *ws_command_wake(WSClient *c, const char *command, int pty, int *stat
         }
         if(cols > 0) {
             int rc = libssh2_channel_request_pty_size(ch, cols, rows);
-            if(!rc) cols = 0;
+            if(!rc) { cols = 0; progress = 1; }
             else if(rc != LIBSSH2_ERROR_EAGAIN) goto done;
         }
         if(pending && !cols) {
@@ -152,9 +162,14 @@ const char *ws_command_wake(WSClient *c, const char *command, int pty, int *stat
             else if(n < 0 && n != LIBSSH2_ERROR_EAGAIN) goto done;
         }
         if(!progress) {
-            short events = POLLIN;
-            if((pending || cols) && (libssh2_session_block_directions(c->session) & LIBSSH2_SESSION_BLOCK_OUTBOUND))
-                events |= POLLOUT;
+            // While the renderer holds a chunk, ignore unread output in the
+            // socket unless an outstanding send needs to read protocol traffic.
+            short events = can_read ? POLLIN : 0;
+            if(pending || cols) {
+                int blocked = libssh2_session_block_directions(c->session);
+                if(!blocked || (blocked & LIBSSH2_SESSION_BLOCK_INBOUND)) events |= POLLIN;
+                if(blocked & LIBSSH2_SESSION_BLOCK_OUTBOUND) events |= POLLOUT;
+            }
             struct pollfd fds[] = {{c->fd, events, 0}, {wake_fd, POLLIN, 0}};
             if(poll(fds, 2, wake_fd >= 0 ? -1 : 25) < 0 && errno != EINTR) goto done;
             if(fds[1].revents & POLLIN) {

@@ -74,6 +74,7 @@ final class SSHBuffers {
     let limit: Int
     var standardOutput: ((Data) -> Void)?
     var terminalOutput: ((Data) -> Void)?
+    var terminalOutputReady: (() -> Bool)?
     var wakeFD: Int32 = -1
     var terminalInput: ((UnsafeMutablePointer<UInt8>, Int, inout Int32, inout Int32) -> Int)?
     init(limit: Int = Int(WS_MAX_FILE)) { self.limit = limit }
@@ -99,6 +100,9 @@ final class SSHBuffers {
         guard let buffer, let cols, let rows, let read = object(ctx).terminalInput else { return 0 }
         return read(buffer, capacity, &cols.pointee, &rows.pointee)
     }
+    private static let outputReady: WSReadReady = { ctx in
+        object(ctx).terminalOutputReady?() == false ? 0 : 1
+    }
     private static let entry: WSEntry = { ctx, name, directory in
         if let name, let text = String(validatingUTF8: name) {
             object(ctx).entries.append(RemoteEntry(name: text, directory: directory != 0))
@@ -118,7 +122,8 @@ final class SSHBuffers {
     }
     func command(_ c: OpaquePointer, text: String, pty: Bool = false) throws -> Int32 {
         var code: Int32 = -1
-        try checkedSSH(ws_command_wake(c, text, pty ? 1 : 0, &code, Self.output, Self.input, context, wakeFD))
+        let outputReady = terminalOutputReady == nil ? nil : Self.outputReady
+        try checkedSSH(ws_command_flow(c, text, pty ? 1 : 0, &code, Self.output, Self.input, context, wakeFD, outputReady))
         return code
     }
 }

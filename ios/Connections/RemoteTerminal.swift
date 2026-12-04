@@ -5,11 +5,11 @@ import SwiftUI
 import UIKit
 import WebKit
 
-// The SSH worker waits for the renderer to consume each chunk. A noisy server cannot
-// build an unbounded queue of main-thread work while a terminal is off screen.
+// Keep at most one output chunk in flight while the SSH worker continues to
+// send keys and PTY resizes. Renderer acknowledgements use the same wake pipe.
 private final class TerminalPipe {
     private let lock = NSLock()
-    private let drained = DispatchSemaphore(value: 0)
+    private var rendering = false
     private var keyboard = Data()
     private var size: (Int32, Int32) = (80, 24)
     private var closed = false
@@ -32,9 +32,10 @@ private final class TerminalPipe {
     func close() {
         lock.lock()
         closed = true
+        rendering = false
         keyboard.removeAll()
+        signalInput()
         lock.unlock()
-        drained.signal()
     }
     func feed(_ data: Data) -> Bool {
         lock.lock()
@@ -60,14 +61,23 @@ private final class TerminalPipe {
         keyboard.removeFirst(count)
         return count
     }
-    func acknowledged() { drained.signal() }
+    func canReadOutput() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !rendering
+    }
+    func acknowledged() {
+        lock.lock()
+        rendering = false
+        signalInput()
+        lock.unlock()
+    }
     func deliver(_ send: @escaping @MainActor () -> Void) {
         lock.lock()
-        let stopped = closed
+        guard !closed else { lock.unlock(); return }
+        rendering = true
         lock.unlock()
-        guard !stopped else { return }
         DispatchQueue.main.async { send() }
-        drained.wait()
     }
 }
 
@@ -163,13 +173,15 @@ final class RemoteTerminal: NSObject, ObservableObject, Identifiable, WKNavigati
         let buffers = SSHBuffers(), pipe = self.pipe
         buffers.wakeFD = pipe.wakeFD
         buffers.terminalInput = pipe.read
+        buffers.terminalOutputReady = pipe.canReadOutput
         buffers.terminalOutput = { [weak self] data in
+            let chunk = data.base64EncodedString()
             pipe.deliver { [weak self] in
                 guard let self, !self.finished else { pipe.acknowledged(); return }
                 let interval = OSSignpostID(log: Self.performanceLog)
                 self.renderInterval = interval
                 os_signpost(.begin, log: Self.performanceLog, name: "Terminal WebKit write", signpostID: interval)
-                WSRenderChunk(self.web, data.base64EncodedString()) {
+                WSRenderChunk(self.web, chunk) {
                     self.end("Terminal rendering failed.")
                 }
             }

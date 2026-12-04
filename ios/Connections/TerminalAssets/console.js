@@ -36,7 +36,9 @@ function send(input) {
         else if (input === '?') input = '\x7f';
     }
     if (modifiers.get('ALT').getAttribute('aria-pressed') === 'true') input = '\x1b' + input;
-    for (const button of modifiers.values()) button.setAttribute('aria-pressed', 'false');
+    for (const button of modifiers.values()) {
+        if (button.getAttribute('aria-pressed') === 'true') button.setAttribute('aria-pressed', 'false');
+    }
     bridge.postMessage({input});
 }
 const cursorKeys = {'↑':'A', '↓':'B', '→':'C', '←':'D', HOME:'H', END:'F'};
@@ -50,8 +52,8 @@ for (const key of ['ESC', 'TAB', 'CTRL', 'ALT', '←', '↓', '↑', '→', 'HOM
     button.onpointerdown = event => event.preventDefault();
     button.onclick = () => {
         if (modifiers.has(key)) button.setAttribute('aria-pressed', String(button.getAttribute('aria-pressed') !== 'true'));
-        else if (key in cursorKeys) send((terminal.modes.applicationCursorKeysMode ? '\x1bO' : '\x1b[') + cursorKeys[key]);
-        else send(key === 'ESC' ? '\x1b' : '\t');
+        else if (key in cursorKeys) terminal.input((terminal.modes.applicationCursorKeysMode ? '\x1bO' : '\x1b[') + cursorKeys[key]);
+        else terminal.input(key === 'ESC' ? '\x1b' : '\t');
         terminal.focus();
     };
     bar.appendChild(button);
