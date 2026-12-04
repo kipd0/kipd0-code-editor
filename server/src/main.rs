@@ -33,12 +33,20 @@ enum Request {
         root: String,
         path: String,
     },
+    Hashes {
+        root: String,
+        paths: Vec<String>,
+    },
     Start {
         id: String,
         root: String,
         sources: Vec<(String, String)>,
         command: String,
         artifacts: Vec<String>,
+        #[serde(default)]
+        parser: String,
+        #[serde(default)]
+        directory: String,
     },
     Read {
         id: String,
@@ -103,7 +111,7 @@ fn content(root: &str, path: &str) -> Result<(Vec<u8>, u32)> {
 }
 fn state() -> Result<PathBuf> {
     let home = env::var("HOME")?;
-    let dir = Path::new(&home).join(".kipd0-jobs-v1");
+    let dir = fs::canonicalize(home)?.join(".kipd0-jobs-v1");
     fs::create_dir_all(&dir)?;
     let m = fs::symlink_metadata(&dir)?;
     if !m.is_dir() || m.mode() & 0o077 != 0 || m.uid() != unsafe { libc::geteuid() } {
@@ -126,8 +134,12 @@ fn begin(
     sources: Vec<(String, String)>,
     command: String,
     artifacts: Vec<String>,
+    parser: String,
+    directory: String,
 ) -> Result<Value> {
-    if sources.len() > 10000
+    if !matches!(parser.as_str(), "" | "Off" | "Rust" | "Java")
+        || (!directory.is_empty() && !valid(&directory))
+        || sources.len() > 10000
         || command.is_empty()
         || command.len() > 32768
         || artifacts.len() > 64
@@ -161,6 +173,11 @@ fn begin(
     let setup = (|| -> Result<()> {
         let tree = dir.join("source");
         fs::create_dir(&tree)?;
+        let names: Vec<_> = sources.iter().map(|(path, _)| path).collect();
+        fs::write(
+            dir.join("diagnostic-inputs"),
+            serde_json::to_vec(&(parser, directory, names))?,
+        )?;
         let mut total = 0;
         for (path, expected) in sources {
             let (data, mode) = content(&root, &path)?;
@@ -218,6 +235,7 @@ fn worker(dir: &Path) -> Result<()> {
     fs::remove_file(dir.join("command"))?;
     let (mut reader, writer) = UnixStream::pair()?;
     reader.set_nonblocking(true)?;
+    let started = std::time::Instant::now();
     let mut child = Command::new("sh")
         .arg("-c")
         .arg(command)
@@ -248,7 +266,7 @@ fn worker(dir: &Path) -> Result<()> {
             if count == 0 {
                 return finish(
                     dir,
-                    json!({"state":if cancelled{"cancelled"}else{"finished"},"exit":status,"truncated":truncated}),
+                    json!({"state":if cancelled{"cancelled"}else{"finished"},"exit":status,"truncated":truncated,"seconds":started.elapsed().as_secs_f64()}),
                 );
             }
         } else {
@@ -259,7 +277,23 @@ fn worker(dir: &Path) -> Result<()> {
                 }
                 cancelled = true;
             }
-            if let Some(s) = child.try_wait()? {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let rc = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    child.id(),
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            if rc < 0 {
+                return Err(io::Error::last_os_error().into());
+            }
+            if unsafe { info.si_pid() } != 0 {
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
+                let s = child.wait()?;
                 use std::os::unix::process::ExitStatusExt;
                 last_status = Some(s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0)));
             }
@@ -269,7 +303,65 @@ fn worker(dir: &Path) -> Result<()> {
         }
     }
 }
-fn finish(dir: &Path, result: Value) -> Result<()> {
+// Parse only known compiler location lines, and only link files in the reviewed snapshot.
+fn locations(dir: &Path) -> Result<Vec<Value>> {
+    let (parser, working, sources): (String, String, std::collections::HashSet<String>) =
+        serde_json::from_slice(&fs::read(dir.join("diagnostic-inputs"))?)?;
+    let mut hits = Vec::new();
+    if parser != "Rust" && parser != "Java" {
+        return Ok(hits);
+    }
+    let mut bytes = Vec::new();
+    File::open(dir.join("log"))?
+        .take(FILE_LIMIT)
+        .read_to_end(&mut bytes)?;
+    let root = dir.join("source");
+    let mut budget = 12000;
+    for raw in String::from_utf8_lossy(&bytes).lines() {
+        let fields = if parser == "Rust" {
+            raw.trim()
+                .strip_prefix("--> ")
+                .and_then(|s| s.rsplit_once(':'))
+                .and_then(|(s, _)| s.rsplit_once(':'))
+        } else {
+            raw.trim()
+                .split_once(':')
+                .and_then(|(path, rest)| rest.split_once(':').map(|(line, _)| (path, line)))
+                .filter(|(p, _)| p.ends_with(".java"))
+        };
+        let Some((name, line)) = fields else { continue };
+        let Ok(line) = line.parse::<u32>() else {
+            continue;
+        };
+        let local = if Path::new(name).is_absolute() {
+            let Ok(rel) = Path::new(name).strip_prefix(&root) else {
+                continue;
+            };
+            rel.to_path_buf()
+        } else {
+            Path::new(&working).join(name.trim_start_matches("./"))
+        };
+        let Some(path) = local.to_str() else { continue };
+        if line == 0 || !sources.contains(path) {
+            continue;
+        }
+        let hit = json!({"path":path,"line":line});
+        if hits.contains(&hit) {
+            continue;
+        }
+        let size = serde_json::to_vec(&hit)?.len();
+        if size > budget || hits.len() >= 100 {
+            break;
+        }
+        hits.push(hit);
+        budget -= size;
+    }
+    Ok(hits)
+}
+fn finish(dir: &Path, mut result: Value) -> Result<()> {
+    if result["state"] == "finished" {
+        result["locations"] = json!(locations(dir)?);
+    }
     fs::write(dir.join("result.tmp"), serde_json::to_vec(&result)?)?;
     Ok(fs::rename(dir.join("result.tmp"), dir.join("result"))?)
 }
@@ -286,9 +378,36 @@ fn status(dir: &Path) -> Result<Value> {
 }
 fn dispatch(request: Request) -> Result<Value> {
     match request {
-        Request::Hello => Ok(
-            json!({"protocol":1,"os":env::consts::OS,"arch":env::consts::ARCH,"features":["snapshot_jobs","offset_logs","artifact_chunks","sha256"]}),
-        ),
+        Request::Hello => {
+            let path = env::var_os("PATH").unwrap_or_default();
+            let tools: Vec<_> = [
+                "rustc", "cargo", "javac", "java", "cc", "clang", "swift", "python3", "node",
+            ]
+            .into_iter()
+            .filter(|name| {
+                env::split_paths(&path).any(|dir| {
+                    dir.join(name)
+                        .metadata()
+                        .is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
+                })
+            })
+            .collect();
+            Ok(
+                json!({"protocol":1,"os":env::consts::OS,"arch":env::consts::ARCH,
+                "processors":thread::available_parallelism()?.get(),"tools":tools,"maxJobs":2,
+                "features":["snapshot_jobs","offset_logs","artifact_chunks","sha256","batch_sha256"]}),
+            )
+        }
+        Request::Hashes { root, paths } => {
+            if paths.len() > 16 {
+                return Err("hash batch limit".into());
+            }
+            let mut hashes = Vec::with_capacity(paths.len());
+            for path in paths {
+                hashes.push(format!("{:x}", Sha256::digest(content(&root, &path)?.0)));
+            }
+            Ok(json!({"hashes":hashes}))
+        }
         Request::Hash { root, path } => {
             Ok(json!({"hash":format!("{:x}",Sha256::digest(content(&root,&path)?.0))}))
         }
@@ -298,7 +417,9 @@ fn dispatch(request: Request) -> Result<Value> {
             sources,
             command,
             artifacts,
-        } => begin(id, root, sources, command, artifacts),
+            parser,
+            directory,
+        } => begin(id, root, sources, command, artifacts, parser, directory),
         Request::Cancel { id } => {
             let dir = job(&id)?;
             let state = status(&dir)?;
@@ -319,7 +440,6 @@ fn dispatch(request: Request) -> Result<Value> {
             let mut buf = Vec::new();
             f.take((size - offset).min(CHUNK as u64))
                 .read_to_end(&mut buf)?;
-            reply["snapshotRoot"] = json!(dir.join("source"));
             reply["bytes"] = json!(STANDARD.encode(&buf));
             reply["next"] = json!(offset + buf.len() as u64);
             reply["size"] = json!(size);
@@ -334,14 +454,26 @@ fn dispatch(request: Request) -> Result<Value> {
             if !allowed.contains(&path) {
                 return Err("undeclared artifact".into());
             }
-            let (bytes, _) = content(dir.join("source").to_str().ok_or("invalid root")?, &path)?;
-            let start = usize::try_from(offset)?;
-            if start > bytes.len() {
-                return Err("invalid offset".into());
+            let root = dir.join("source");
+            let mut file = open_file(root.to_str().ok_or("invalid root")?, &path)?;
+            let size = file.metadata()?.len();
+            if offset > size || size > FILE_LIMIT {
+                return Err("invalid artifact range".into());
             }
-            Ok(
-                json!({"hash":format!("{:x}",Sha256::digest(&bytes)),"size":bytes.len(),"bytes":STANDARD.encode(&bytes[start..(start+CHUNK).min(bytes.len())])}),
-            )
+            let mut reply = json!({"size":size});
+            if offset == 0 {
+                let mut hasher = Sha256::new();
+                let count = io::copy(&mut (&mut file).take(FILE_LIMIT + 1), &mut hasher)?;
+                if count != size {
+                    return Err("artifact changed".into());
+                }
+                reply["hash"] = json!(format!("{:x}", hasher.finalize()));
+            }
+            file.seek(SeekFrom::Start(offset))?;
+            let mut buf = vec![0; (size - offset).min(CHUNK as u64) as usize];
+            file.read_exact(&mut buf)?;
+            reply["bytes"] = json!(STANDARD.encode(&buf));
+            Ok(reply)
         }
     }
 }

@@ -86,7 +86,7 @@ final class BuildOutput {
     }
 }
 
-struct BuildLocation: Hashable {
+struct BuildLocation: Codable, Hashable {
     let path: String
     let line: Int
 
@@ -168,14 +168,13 @@ struct BuildSettings: Codable, Equatable {
                     throw SyncFailure("Enter up to 64 valid relative artifact paths.")
                 }
                 let sources = plan.rows.compactMap { row in row.local.map { [row.path, $0] } }
-                record.jobDirectory = directory
-                record.jobParser = parser
                 record.helperScope = engine.store.scope
                 record.artifactPaths = Array(Set(paths)).sorted()
                 record.result = "Submission unconfirmed"
                 try record.save(key: historyKey)
                 let reply = try helper.call(["op": "start", "id": record.jobID, "root": record.root,
-                                             "sources": sources, "command": invocation, "artifacts": paths])
+                                             "sources": sources, "command": invocation, "artifacts": paths,
+                                             "parser": parser, "directory": directory])
                 guard reply.state == "running" else { throw SyncFailure("Unconfirmed helper job.") }
                 record.result = "Submitted"
                 try record.save(key: historyKey)
@@ -209,9 +208,7 @@ struct BuildRecord: Identifiable, Codable {
     var result = "Exit unconfirmed"
     var duration: TimeInterval?
 
-    var snapshotRoot: String?
-    var jobDirectory: String?
-    var jobParser: String?
+    var jobLocations: [BuildLocation]?
     var helperScope: String?
     var artifactPaths: [String]?
     var logOffset: Int?

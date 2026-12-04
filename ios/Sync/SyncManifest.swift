@@ -182,6 +182,11 @@ struct SyncManifest {
             }
         }
         let paths = Set(local.kinds.keys).union(remote.kinds.keys).union(state.baseline.keys)
+        var reviewedHashes = [String: String]()
+        if policy.verifyUnchanged, let helper = files.helper {
+            let sources = local.hashes.keys.filter { remote.kinds[$0] == .file && remote.exclusions[$0] == nil }
+            reviewedHashes = try helper.digests(root: files.destination, paths: sources.sorted(), check: files.checkCancellation)
+        }
         var rows = [SyncRow]()
         var blockedFolders = Set<String>()
         // Parents sort before descendants. Never infer deletion from a skipped,
@@ -210,7 +215,7 @@ struct SyncManifest {
                 rows.append(SyncRow(path: path, action: .unchanged, local: hash, baseline: base))
             } else {
                 report("Comparing content · \(path)")
-                let actual = r == .file ? try files.hash(path) : nil
+                let actual = r == .file ? try (reviewedHashes[path] ?? files.hash(path)) : nil
                 guard r != .file || actual != nil else { throw SyncFailure("\(path) moved during preview.") }
                 let hash = local.hashes[path]
                 let action: SyncAction

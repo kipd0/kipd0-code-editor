@@ -3,6 +3,8 @@ on:
   push:
     paths:
       - 'ios/**'
+      - 'server/**'
+      - 'protocol/**'
       - '.github/workflows/ios.yml'
   workflow_dispatch:
 permissions:
@@ -34,6 +36,23 @@ jobs:
           export C_INCLUDE_PATH="$RUNNER_TEMP/sdk/include" LIBRARY_PATH="$RUNNER_TEMP/sdk/lib" LD_LIBRARY_PATH="$RUNNER_TEMP/sdk/lib"
           swiftc --version
           "$GITHUB_WORKSPACE/ios/SyncTests/test.sh"
+      - name: Test helper reconnection and package Linux x86_64 executable
+        working-directory: server
+        run: |
+          set -euo pipefail
+          BUILD_TEST_RUSTC="$(rustup which rustc)" python3 test.py
+          cargo build --release --locked
+          cp THIRD-PARTY-NOTICES.txt target/release/
+          cd target/release
+          sha256sum kipd0-helper > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kipd0-helper-linux-x86_64-${{ github.sha }}
+          path: |
+            server/target/release/kipd0-helper
+            server/target/release/SHA256SUMS
+            server/target/release/THIRD-PARTY-NOTICES.txt
+          if-no-files-found: error
   foundation:
     runs-on: macos-15
     timeout-minutes: 40

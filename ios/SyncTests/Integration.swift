@@ -119,6 +119,11 @@ private struct Integration {
                 reply = try helper.call(["op": "read", "id": record.jobID, "offset": 0])
             }
             try require(reply.exit == 19 && reply.bytes == Data("ready".utf8).base64EncodedString())
+            let (progress, log) = try helper.readLog(record, restart: false, check: {})
+            try require(progress.duration != nil && progress.logOffset == 5 && log == Data("ready".utf8))
+            let (_, end) = try helper.readLog(progress, restart: false, check: {})
+            let (_, replay) = try helper.readLog(progress, restart: true, check: {})
+            try require(end.isEmpty && replay == log)
             try require(try helper.artifact(record, path: "src/output") == source)
             try rejects("undeclared helper artifact") { _ = try helper.artifact(record, path: "src/input") }
         }

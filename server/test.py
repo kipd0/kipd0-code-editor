@@ -31,7 +31,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert struct.unpack(">BI", reply[:5]) == (1, len(reply)-5)
         return json.loads(reply[5:])
 
-    assert rpc("hello")["protocol"] == 1
+    capabilities = rpc("hello")
+    assert capabilities["protocol"] == 1 and capabilities["maxJobs"] == 2 and capabilities["processors"] >= 1
     for frame in [b"\x02\0\0\0\0", struct.pack(">BI", 1, 1048577), b"\x01\0\0\0\x04{}"]:
         assert subprocess.run(ssh, input=frame, capture_output=True, timeout=5).returncode != 0
 
@@ -39,6 +40,11 @@ with tempfile.TemporaryDirectory() as tmp:
     (root/"link").symlink_to("hello.rs")
     digest = hashlib.sha256((root/"hello.rs").read_bytes()).hexdigest()
     assert rpc("hash", root=tmp, path="hello.rs")["hash"] == digest
+    assert rpc("hashes", root=tmp, paths=["hello.rs"])["hashes"] == [digest]
+    assert "error" in rpc("hashes", root=tmp, paths=["hello.rs"] * 17)
+    os.link(root/"hello.rs", root/"alias")
+    assert "error" in rpc("hash", root=tmp, path="alias")
+    (root/"alias").unlink()
     for path in ["../hello.rs", "/etc/passwd", "link"]:
         assert "error" in rpc("hash", root=tmp, path=path)
     # The SSH session may not put a user-installed compiler on PATH.
@@ -70,4 +76,26 @@ with tempfile.TemporaryDirectory() as tmp:
     assert rpc("start", id=job, **args)["state"] == "running"
     rpc("cancel", id=job)
     assert wait(job)["state"] == "cancelled"
+    # Exercise the retained log limit, structured location validation and concurrent job cap.
+    (root/"hello.rs").write_text("fn main() { missing(); }")
+    args.update(sources=[["hello.rs", hashlib.sha256((root/"hello.rs").read_bytes()).hexdigest()]],
+                command=f"{compiler} hello.rs", parser="Rust")
+    job = uuid.uuid4().hex
+    rpc("start", id=job, **args)
+    result = wait(job)
+    assert result["exit"] == 1 and result["locations"] == [{"path":"hello.rs","line":1}], result
+    job = uuid.uuid4().hex
+    args.update(sources=[], command="head -c 9000000 /dev/zero")
+    rpc("start", id=job, **args)
+    result = wait(job)
+    assert result["truncated"] and result["size"] == 8*1024*1024
+    args.update(command="sleep 30")
+    active = [uuid.uuid4().hex for _ in range(2)]
+    for job in active:
+        assert rpc("start", id=job, **args)["state"] == "running"
+    assert "error" in rpc("start", id=uuid.uuid4().hex, **args)
+    for job in active:
+        rpc("cancel", id=job)
+        assert wait(job)["state"] == "cancelled"
+    print("PASS structured Rust diagnostics, batch bounds, hard-link rejection, log cap and job admission")
     print("PASS pinned OpenSSH: framing, hash, snapshot, disconnect, log offsets, exit, artifacts, cancellation")

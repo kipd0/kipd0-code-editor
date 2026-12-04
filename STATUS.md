@@ -17,8 +17,10 @@
 - [x] Build 07 — independent IPA and owner-reported physical iPad acceptance (27/27 essential checks).
 - [ ] Build 07 — full CI acceptance pending. The simulator autosave-switch failure remains open.
 - [x] Build 08 — optional GitHub dashboard implementation and local contract checks.
-- [ ] Build 08 — final CI, independent IPA and physical iPad acceptance pending.
-- [ ] Builds 09–10 deferred
+- [x] Build 08 — independent IPA succeeded and owner reported 26/27 physical checks passed, zero failed. Full CI failed the tracked simulator persistence test.
+- [x] Build 09A — optional helper, persistent snapshot jobs, resumable logs, verified artifact retrieval and batched remote hashes implemented and locally tested on Linux x86_64.
+- [ ] Build 09A — final macOS CI, independent IPA and physical acceptance pending.
+- [ ] Build 09B and Build 10 deferred
 
 ## Implemented
 
@@ -432,3 +434,13 @@ Started from d7c0730 on milestone-9-advanced-remote. Latest main CI 47285253932 
 **App checkpoint.** Remote Builds now offers explicit helper detection and opt-in persistent jobs on POSIX profiles. The submitted job ID is saved before sending the command. History supports reconnect, log replay/continuation, cancellation and SHA-256 checked export. Reconnection checks the original endpoint, host key, project identity and canonical folder. Helper builds use server-side file hashes during the existing reviewed sync and build gate. Existing profiles decode with optional fields absent and continue to use the standard transport.
 
 Local Linux Swift 6.1.2 and the repository-pinned patched libssh2 passed the complete disposable OpenSSH/SFTP integration suite, including the new production Swift helper round trip, zero SFTP verification payload, multi-chunk artifact, ordinary SSH builds, real Java/Rust compilation, conflict and recovery checks and slow-link transfer. The subsequent log-reader refactor passed Linux type checking and SwiftUI source parsing. The server protocol suite passed again. Native app compilation and physical iPad results are pending. Final protocol limits, documentation, acceptance checklist and final workflows follow.
+
+### Build 09A final handoff
+
+Helper v1 supports bounded hash batches (16 files), pinned SSH request/reply frames, verified source snapshots, up to two detached job groups per account, log offsets and replay, cancellation, elapsed time, structured Rust/Java source locations and declared artifact reads with final digest verification. The capability probe reports the server OS, architecture, available CPUs, job slots and executable names on PATH. Both Batch Sync and Remote Builds offer independent opt-in switches. Linux CI packages the executable with checksums and third-party notices. Checkpoints 8ed8409 and 2c318bb were published before this handoff.
+
+**Local results.** Linux x86_64 passed the final locked release build and cargo fmt check. The direct OpenSSH protocol suite passed real rustc execution after session closure, source isolation, final exit, resume, cancellation, admission limits, malformed frames, stale input rejection, structured diagnostics, log truncation, path and link rejection and declared artifact hashing. The complete Swift 6.1.2/pinned libssh2 OpenSSH/SFTP suite passed all 17 PASS groups, including the production client, persisted byte cursor/replay, multi-chunk artifact, server-side verification, ordinary Java and Rust builds, recovery and paced uploads. GitHub contract/loopback tests and preview resource and console suites passed. Swift app sources parsed, Info.plist and the documented wire vector validated, and duplicate helper entries in the Xcode project were found during final verification, removed and checked. Android ARM64 cargo check passed; it exercises target compilation only.
+
+**Acceptance pending.** Apple SDK compilation, simulator, signing/installation and physical iPad execution were unavailable locally. Termux runtime and device sleep, WSL, other Linux architectures, macOS and Windows helper behavior are untested. Standard SSH is the default. Persistent jobs require a reachable and awake server, have explicit frame, snapshot, log and storage limits, and operate on private copies of included sources. Persistent builds use whole-file uploads and server-side hash comparison. Local Git history and the previously failing simulator autosave-switch test stay in the Build 10 backlog. The last device-tested milestone remains Build 08. Final full CI and independent IPA are requested by branch push; the owner will inspect those results and run the device checklist.
+
+[Helper installation, limits and physical iPad procedure](docs/PersistentJobs.md) · [Protocol and wire vector](protocol/helper-v1.md) · [Full CI](https://github.com/kipd0/kipd0-code-editor/actions/workflows/ios.yml?query=branch%3Amilestone-9-advanced-remote) · [Independent IPA](https://github.com/kipd0/kipd0-code-editor/actions/workflows/ipa-only.yml?query=branch%3Amilestone-9-advanced-remote)

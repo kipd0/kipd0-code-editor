@@ -71,7 +71,7 @@ struct SyncPanel: View {
         self.showEditor = showEditor
         let keyPrefix = "build.v1." + project + "." + server.credential.account
         historyKey = keyPrefix + ".history"
-        _persistentJobs = AppStorage(wrappedValue: false, keyPrefix + ".helper")
+        _persistentJobs = AppStorage(wrappedValue: false, keyPrefix + (builds ? ".jobHelper" : ".syncHelper"))
         _profileData = AppStorage(wrappedValue: Data(), keyPrefix + ".profile")
         _selectedProfile = AppStorage(wrappedValue: "Default", keyPrefix + ".selected")
         _history = AppStorage(wrappedValue: Data(), keyPrefix + ".history")
@@ -102,11 +102,11 @@ struct SyncPanel: View {
                 } header: { Text("Remote workspace") } footer: {
                     Text("Choose a private project folder under the SFTP root. Sync creates it when the first file is uploaded.")
                 }
-                if builds && server.shell != "PowerShell" {
+                if server.shell != "PowerShell" {
                     Section("Optional server helper") {
-                        Toggle("Persistent jobs and server-side hashes", isOn: $persistentJobs)
+                        Toggle(builds ? "Persistent jobs and server-side hashes" : "Use server-side hashes", isOn: $persistentJobs)
                         Button("Check helper capabilities") { start(.detect) }
-                        if persistentJobs {
+                        if persistentJobs && builds {
                             Text("Builds use a private copy of reviewed sources. Read logs and retrieve declared outputs from Recent commands.")
                         }
                     }.disabled(task != nil)
@@ -119,7 +119,7 @@ struct SyncPanel: View {
                         Text(persistentJobs && server.shell != "PowerShell" ? "Builds verify SHA-256 on the server." : "Builds verify all included source files over SFTP.")
                     } else {
                         Toggle("Also hash locally unchanged remote files", isOn: $verifyUnchanged)
-                        Text("Normal previews leave unchanged local files alone. Full verification reads their remote contents over SFTP.")
+                        Text(persistentJobs && server.shell != "PowerShell" ? "Full verification compares SHA-256 values computed on the server." : "Normal previews leave unchanged local files alone. Full verification reads their remote contents over SFTP.")
                             .font(.footnote)
                     }
                 }
@@ -233,6 +233,7 @@ struct SyncPanel: View {
                         Text(record.profile + " · " + record.action + " · " + record.result)
                         Text(record.started.formatted() + (record.duration.map { String(format: " · %.1f s", $0) } ?? ""))
                         if record.helperScope != nil && server.shell != "PowerShell" {
+                            Text("Job " + record.jobID).font(.caption.monospaced()).textSelection(.enabled)
                             Button("Read next log · byte " + String(record.logOffset ?? 0)) { start(.readJob(record, false)) }
                             Button("Read log from start") { start(.readJob(record, true)) }
                             Button("Cancel remote job", role: .destructive) { start(.cancelJob(record)) }
@@ -322,7 +323,7 @@ struct SyncPanel: View {
         let server = server, password = secret, project = project
         let id = UUID()
         let profileName = selectedProfile, settings = settings, historyKey = historyKey
-        let useHelper = builds && persistentJobs && server.shell != "PowerShell"
+        let useHelper = persistentJobs && server.shell != "PowerShell"
         let stream = BuildOutput()
         if case .command = request {
             displayedJob = nil
@@ -338,8 +339,17 @@ struct SyncPanel: View {
             defer { executing = false; operationID = nil; task = nil }
             do {
                 let policy = try SyncPolicy(exclude: exclude, include: include, verifyUnchanged: verify)
-                let root = try await workspace.syncProjectURL(project)
                 let job = SSHJob()
+                if case .detect = request {
+                    status = try await job.run(server, secret: password) { try PersistentJobClient(client: $0).detect() }
+                    return
+                }
+                let requiresSaved: Bool
+                switch request {
+                case .readJob, .cancelJob, .jobArtifact: requiresSaved = false
+                default: requiresSaved = true
+                }
+                let root = try await workspace.syncProjectURL(project, requiresSaved: requiresSaved)
                 let result = try await job.run(server, secret: password) { client -> SyncOutcome in
                     let scoped = root.startAccessingSecurityScopedResource()
                     defer { if scoped { root.stopAccessingSecurityScopedResource() } }
@@ -359,7 +369,6 @@ struct SyncPanel: View {
                     }
                     let helper = PersistentJobClient(client: client)
                     switch request {
-                    case .detect: break
                     case .readJob(let record, _), .cancelJob(let record), .jobArtifact(let record, _):
                         guard server.shell != "PowerShell", record.helperScope == store.scope else {
                             throw SyncFailure("Select the original project, verified server and remote folder for this job.")
@@ -413,7 +422,7 @@ struct SyncPanel: View {
                     jobTail.append(bytes)
                     jobTail = Data(jobTail.suffix(65536))
                     log = String(decoding: jobTail, as: UTF8.self)
-                    locations = BuildLocation.parse(log, root: record.snapshotRoot ?? record.root, directory: record.jobDirectory ?? "", parser: record.jobParser ?? "Off")
+                    locations = record.jobLocations ?? []
                     status = record.result + " · read through byte " + String(record.logOffset ?? 0)
 
                 case let .artifact(path, bytes):

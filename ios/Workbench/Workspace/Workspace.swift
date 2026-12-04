@@ -221,8 +221,8 @@ final class Workspace: ObservableObject {
         if let path, path.first == last, path.count > 1 { try await load(path) }
     }
 
-    func syncProjectURL(_ name: String) async throws -> URL {
-        guard project == name, !anyDirty else { throw GitFailure("Save the open project before syncing.") }
+    func syncProjectURL(_ name: String, requiresSaved: Bool = true) async throws -> URL {
+        guard project == name, !requiresSaved || !anyDirty else { throw GitFailure("Save the open project before syncing.") }
         return try await disk.localProjectURL(name)
     }
 
