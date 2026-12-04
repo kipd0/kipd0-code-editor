@@ -42,6 +42,23 @@ with tempfile.TemporaryDirectory() as tmp:
     assert rpc("hash", root=tmp, path="hello.rs")["hash"] == digest
     assert rpc("hashes", root=tmp, paths=["hello.rs"])["hashes"] == [digest]
     assert "error" in rpc("hashes", root=tmp, paths=["hello.rs"] * 17)
+    # Android/Termux can search a directory without being allowed to list it.
+    # Reproduce that distinction over the actual helper SSH protocol.
+    parent = root / "search-only"
+    project = parent / "project"
+    project.mkdir(parents=True)
+    (project / "source.rs").write_bytes(b"search-only ancestor")
+    (parent / "alias").symlink_to("project")
+    (project / "link").symlink_to("source.rs")
+    search_digest = hashlib.sha256((project / "source.rs").read_bytes()).hexdigest()
+    parent.chmod(0o100)
+    try:
+        assert rpc("hash", root=str(project), path="source.rs")["hash"] == search_digest
+        assert rpc("hashes", root=str(project), paths=["source.rs"])["hashes"] == [search_digest]
+        assert "error" in rpc("hash", root=str(parent / "alias"), path="source.rs")
+        assert "error" in rpc("hash", root=str(project), path="link")
+    finally:
+        parent.chmod(0o700)
     os.link(root/"hello.rs", root/"alias")
     assert "error" in rpc("hash", root=tmp, path="alias")
     (root/"alias").unlink()
