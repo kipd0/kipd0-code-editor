@@ -34,6 +34,10 @@ import Foundation
         for b in frame + frame { count += try parser.receive(Data([b])).count }
         precondition(count == 2)
         precondition((try? parser.receive(Data("Content-Length: -1\r\n\r\n".utf8))) == nil)
+        let stderr = Data("error: unknown binary; authorization=private-token".utf8)
+        let failure = AnalyzerLaunch.failure(1, stderr: stderr)
+        precondition(failure.contains("toolchain") && !failure.contains("private-token"))
+        precondition(AnalyzerLaunch.failure(83, stderr: stderr).contains("SSH PATH"))
         print("PASS document mapping, incremental UTF-16 changes and fragmented JSON-RPC")
     }
 }

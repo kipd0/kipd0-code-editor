@@ -84,6 +84,11 @@ struct ServerManager: View {
                     var next = servers
                     if let i = next.firstIndex(where: { $0.id == updated.id }) {
                         if original.credential.account != updated.credential.account { try original.credential.remove() }
+                        if original.credential.account != updated.credential.account || original.root != updated.root
+                            || original.shell != updated.shell {
+                            workspace.analysis.revoke(original)
+                            RustAnalysis.forgetDirectory(project: project, server: original)
+                        }
                         next[i] = updated
                     } else { next.append(updated) }
                     saved = try JSONEncoder().encode(next)
@@ -97,6 +102,8 @@ struct ServerManager: View {
                         let next = servers.filter { $0.id != item.id }
                         saved = try JSONEncoder().encode(next)
                         servers = next
+                        workspace.analysis.revoke(item)
+                        RustAnalysis.forgetDirectory(project: project, server: item)
                     } catch { self.error = error.localizedDescription }
                 }
                 Button("Cancel", role: .cancel) {}
@@ -279,7 +286,11 @@ private struct ServerDetail: View {
             return Alert(title: Text(change.old == nil ? "Verify first host key" : "Server key changed"),
                          message: Text("\(server.host):\(server.port)\n" + previous + change.fingerprint(change.new) + "\nCompare with the server administrator before trusting this key."),
                          primaryButton: .destructive(Text(change.old == nil ? "Trust verified key" : "Replace verified key")) {
-                do { try change.accept(); status = "Key pinned. Retry the operation." }
+                do {
+                    try change.accept()
+                    workspace.analysis.revoke(server)
+                    status = "Key pinned. Retry the operation."
+                }
                 catch { status = error.localizedDescription }
             }, secondaryButton: .cancel())
         }
@@ -343,7 +354,12 @@ private struct ServerDetail: View {
                 catch { status = error.localizedDescription }
             }.disabled(secret.isEmpty)
             Button("Forget Saved Login") {
-                do { try server.credential.remove(); secret = ""; status = "Saved login removed." }
+                do {
+                    try server.credential.remove()
+                    workspace.analysis.revoke(server)
+                    secret = ""
+                    status = "Saved login removed."
+                }
                 catch { status = error.localizedDescription }
             }
         }.disabled(job != nil)

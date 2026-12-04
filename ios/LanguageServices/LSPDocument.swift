@@ -49,6 +49,47 @@ struct LSPRoot {
     }
 }
 
+enum AnalyzerLaunch {
+    static func command(_ root: LSPRoot) -> String {
+        let directory = "'" + root.url.path.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
+        return "cd -P \(directory) >/dev/null || exit 80; "
+            + "[ \"$PWD\" = \(directory) ] || exit 81; "
+            + "[ -f Cargo.toml ] && [ -r Cargo.toml ] || exit 82; "
+            + "command -v rust-analyzer >/dev/null 2>&1 || exit 83; exec rust-analyzer"
+    }
+
+    static func failure(_ code: Int32, stderr: Data) -> String {
+        switch code {
+        case 80: return "Cannot open the remote Cargo directory. Check the absolute path and SSH user's permissions."
+        case 81: return "The Cargo directory resolves to a different path. Use the absolute path reported by pwd -P."
+        case 82: return "Cargo.toml is missing or unreadable. Sync the project and select the directory containing its manifest."
+        case 83, 127: return "rust-analyzer is unavailable on the SSH PATH. Install it for the server's Rust toolchain."
+        case 126: return "rust-analyzer is not executable by this SSH user. Check its permissions and server architecture."
+        default: break
+        }
+        // Remote commands and toolchains can print paths, environment values and credentials.
+        // Use stderr only to select a fixed hint. Never display or persist the raw bytes.
+        let hint = toolchainHint(String(decoding: stderr.prefix(8192), as: UTF8.self))
+        return "rust-analyzer exited (\(code)). "
+            + (hint ?? "In Remote Command, check rust-analyzer --version and cargo --version, then retry.")
+    }
+
+    static func toolchainHint(_ message: String) -> String? {
+        let text = String(message.prefix(8192)).lowercased()
+        if text.contains("unknown binary") || text.contains("component is not installed")
+            || text.contains("not installed for") || text.contains("no default toolchain") {
+            return "Check the server's active Rust toolchain and install its rust-analyzer component or native package."
+        }
+        if text.contains("cargo metadata") || text.contains("failed to load workspace") {
+            return "Cargo could not load the workspace. Run cargo metadata in the synced Cargo directory using the same SSH login."
+        }
+        if text.contains("permission denied") || text.contains("exec format error") {
+            return "Check rust-analyzer's executable permissions and server architecture."
+        }
+        return nil
+    }
+}
+
 enum LSPText {
     // NSString offsets match UITextView and the default LSP UTF-16 encoding.
     private static func lines(_ text: NSString) -> [NSRange] {

@@ -18,7 +18,7 @@ private final class LSPWire {
         outgoing.append(frame)
     }
     func run(_ client: OpaquePointer, root: LSPRoot, receive: @escaping ([LSPObject]) -> Void) throws {
-        let buffers = SSHBuffers(limit: 0)
+        let buffers = SSHBuffers(limit: 8192)
         var parseError: Error?
         buffers.standardOutput = { chunk in
             guard parseError == nil else { return }
@@ -38,13 +38,11 @@ private final class LSPWire {
             self.outgoing.removeFirst(n)
             return n
         }
-        let directory = root.url.path.replacingOccurrences(of: "'", with: "'\"'\"'")
         let code: Int32
-        do { code = try buffers.stdio(client, command: "cd '\(directory)' && exec rust-analyzer") } catch {
+        do { code = try buffers.stdio(client, command: AnalyzerLaunch.command(root)) } catch {
             throw parseError ?? error
         }
-        throw LSPError.invalid(
-            "rust-analyzer exited (\(code)). Check its installation and the remote Cargo directory.")
+        throw LSPError.invalid(AnalyzerLaunch.failure(code, stderr: buffers.diagnostic))
     }
 }
 
@@ -59,18 +57,31 @@ final class RustAnalysis: ObservableObject {
     @Published private(set) var active = false
     @Published private(set) var ready = false
     @Published var message = ""
+    @Published private(set) var toolchainHint: String?
     @Published private(set) var diagnostics = [String]()
     @Published private(set) var choices = [AnalysisChoice]()
     @Published private(set) var suggestions = [AnalysisChoice]()
+    @Published private(set) var path = [String]()
     private var automatic = false
-    private(set) var path = [String]()
     private var remote: LSPRoot?
-    private var uri = ""
     private struct Document {
         let uri: String
         var snapshot = ""
         var version = 0
+        var diagnostics: [String] = []
     }
+    private struct Approval {
+        let project: String
+        let server: Server
+        let root: LSPRoot
+        let pin: Data
+        let usesSavedLogin: Bool
+        let restoreOnForeground: Bool
+        var paths: Set<[String]>
+    }
+    private var approval: Approval?
+    private var foreground = true
+    private var resumePending = false
     private var documents = [[String]: Document]()
     private var snapshot: String { documents[path]?.snapshot ?? "" }
     private var version = 0
@@ -84,13 +95,33 @@ final class RustAnalysis: ObservableObject {
     private var wire: LSPWire?
     private weak var workspace: Workspace?
 
+    private static func directoryKey(project: String, server: Server) -> String {
+        "rustAnalysis.v1.\(server.id)/\(project)"
+    }
+
+    static func savedDirectory(project: String, server: Server) -> String? {
+        UserDefaults.standard.string(forKey: directoryKey(project: project, server: server))
+    }
+
+    static func forgetDirectory(project: String, server: Server) {
+        UserDefaults.standard.removeObject(forKey: directoryKey(project: project, server: server))
+    }
+
+    var canReconnect: Bool {
+        guard let approval, approval.usesSavedLogin, let path = workspace?.file else { return false }
+        return approval.paths.contains(path) && workspace?.buffers[path]?.large == false
+            && workspace?.project == approval.project
+    }
+
     func stop(_ reason: String = "") {
         generation = UUID()
+        version += 1
+        resumePending = false
         worker?.cancel()
         debounce?.cancel()
         timeout?.cancel()
         wire = nil
-        workspace = nil
+        remote = nil
         active = false
         ready = false
         documents.removeAll()
@@ -100,7 +131,47 @@ final class RustAnalysis: ObservableObject {
         choices = []
         suggestions = []
         message = reason
+        toolchainHint = nil
     }
+
+    func reset() {
+        if approval != nil || active || !message.isEmpty { stop() }
+        approval = nil
+        workspace = nil
+    }
+
+    func revoke(_ server: Server) {
+        if approval?.server.id == server.id { reset() }
+    }
+
+    func suspend() {
+        guard foreground else { return }
+        foreground = false
+        guard active else { return }
+        let resume = approval?.restoreOnForeground == true
+        stop("Analysis paused while the app was inactive.")
+        resumePending = resume
+    }
+
+    func enterForeground() { foreground = true }
+
+    func resumeIfRequested(afterRefresh: Bool = true) {
+        guard foreground, resumePending else { return }
+        resumePending = false
+        if afterRefresh { reconnect() }
+    }
+
+    func reconnect() {
+        guard foreground, !active, canReconnect, let approval, let workspace, let path = workspace.file else { return }
+        do {
+            guard try approval.server.trust.read() == approval.pin else {
+                reset()
+                throw LSPError.invalid("The trusted host key changed. Review the server and start analysis again.")
+            }
+            try launch(approval, path: path, secret: "")
+        } catch { stop(error.localizedDescription) }
+    }
+
     // UI stop is synchronous. A caller that owns the process lifetime must also join the worker.
     func stopAndWait() async {
         stop()
@@ -109,82 +180,128 @@ final class RustAnalysis: ObservableObject {
 
     func start(
         _ server: Server, secret: String, directory: String, workspace: Workspace,
-        includeOpenRustFiles: Bool = false
+        includeOpenRustFiles: Bool = false, restoreOnForeground: Bool = false
     ) {
-        stop()
+        reset()
         do {
-            guard server.shell != "PowerShell", let path = workspace.file,
-                path.first == workspace.project,
+            guard foreground, server.shell != "PowerShell", let path = workspace.file,
+                let project = workspace.project, path.first == project,
                 path.last?.hasSuffix(".rs") == true, workspace.buffers[path]?.large == false
             else {
                 throw LSPError.invalid("Open a small Rust source file and select a POSIX server.")
             }
             let root = try LSPRoot(directory)
-            uri = try root.uri(Array(path.dropFirst()))
-            self.path = path
-            self.remote = root
-            self.workspace = workspace
+            guard let pin = try server.trust.read(), pin.count == 32 else {
+                throw LSPError.invalid("Verify the host key using Test Connection first.")
+            }
             let targets =
                 includeOpenRustFiles
                 ? workspace.buffers.keys.filter {
-                    $0.first == workspace.project && $0.last?.hasSuffix(".rs") == true
+                    $0.first == project && $0.last?.hasSuffix(".rs") == true
                         && workspace.buffers[$0]?.large == false
                 } : [path]
-            guard targets.reduce(0, { $0 + (workspace.buffers[$1]?.text.utf8.count ?? 0) }) <= 1024 * 1024
-            else {
-                throw LSPError.invalid("Open Rust sources exceed the 1 MiB session limit.")
-            }
-            for target in targets {
-                documents[target] = Document(uri: try root.uri(Array(target.dropFirst())))
-            }
-            let wire = LSPWire()
-            let token = generation
-            self.wire = wire
-            active = true
-            message = "Starting rust-analyzer…"
-            try wire.send([
-                "jsonrpc": "2.0", "id": 0, "method": "initialize",
-                "params": [
-                    "processId": NSNull(), "rootUri": root.url.absoluteString,
-                    "workspaceFolders": [
-                        ["uri": root.url.absoluteString, "name": root.url.lastPathComponent]
-                    ],
-                    "capabilities": [
-                        "workspace": ["workspaceEdit": ["documentChanges": true]],
-                        "general": ["positionEncodings": ["utf-16"]],
-                        "textDocument": [
-                            "publishDiagnostics": ["versionSupport": true],
-                            "completion": ["completionItem": ["snippetSupport": false]],
-                        ],
+            let approved = Approval(project: project, server: server, root: root, pin: pin, usesSavedLogin: secret.isEmpty,
+                                    restoreOnForeground: restoreOnForeground && secret.isEmpty, paths: Set(targets))
+            self.workspace = workspace
+            try launch(approved, path: path, secret: secret)
+        } catch { stop(error.localizedDescription) }
+    }
+
+    private func launch(_ approved: Approval, path: [String], secret: String) throws {
+        let root = approved.root
+        for target in approved.paths {
+            documents[target] = Document(uri: try root.uri(Array(target.dropFirst())))
+        }
+        try checkDocumentSizes()
+        approval = approved
+        self.path = path
+        remote = root
+        let wire = LSPWire()
+        let token = generation
+        self.wire = wire
+        active = true
+        message = "Starting rust-analyzer…"
+        try wire.send([
+            "jsonrpc": "2.0", "id": 0, "method": "initialize",
+            "params": [
+                "processId": NSNull(), "rootUri": root.url.absoluteString,
+                "workspaceFolders": [
+                    ["uri": root.url.absoluteString, "name": root.url.lastPathComponent]
+                ],
+                "capabilities": [
+                    "workspace": ["workspaceEdit": ["documentChanges": true]],
+                    "general": ["positionEncodings": ["utf-16"]],
+                    "textDocument": [
+                        "publishDiagnostics": ["versionSupport": true],
+                        "completion": ["completionItem": ["snippetSupport": false]],
                     ],
                 ],
-            ])
-            armTimeout()
-            let previous = worker
-            worker = Task {
-                // Even an already-cancelled replacement must drain its predecessor.
-                await previous?.value
-                guard !Task.isCancelled else { return }
-                do {
-                    try await SSHJob().run(server, secret: secret) { client in
-                        try wire.run(client, root: root) { messages in
-                            DispatchQueue.main.sync {
-                                guard self.generation == token else { return }
-                                do { for obj in messages where self.active { try self.receive(obj) } } catch {
-                                    self.stop(error.localizedDescription)
-                                }
+            ],
+        ])
+        armTimeout()
+        let previous = worker
+        worker = Task {
+            // Even an already-cancelled replacement must drain its predecessor.
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            do {
+                try await SSHJob().run(approved.server, secret: secret, expectedPin: approved.pin) { client in
+                    try wire.run(client, root: root) { messages in
+                        DispatchQueue.main.sync {
+                            guard self.generation == token else { return }
+                            do { for obj in messages where self.active { try self.receive(obj) } } catch {
+                                self.stop(error.localizedDescription)
                             }
                         }
                     }
-                } catch {
-                    if generation == token {
-                        stop(
-                            error is HostChallenge
-                                ? "Verify the host key using Test Connection first." : error.localizedDescription)
-                    }
+                }
+            } catch {
+                if generation == token {
+                    stop(error is HostChallenge
+                        ? "The SSH host key differs from the pinned key. Verify it in Test Connection before starting again."
+                        : error.localizedDescription)
                 }
             }
+        }
+    }
+
+    func focus(_ path: [String]?) {
+        guard active, path != self.path else { return }
+        guard let path, documents[path] != nil else {
+            stop("Analysis paused outside the approved Rust tabs.")
+            return
+        }
+        do {
+            try invalidateRequests()
+            self.path = path
+            if let doc = documents[path], workspace?.buffers[path]?.text.utf8.elementsEqual(doc.snapshot.utf8) == true {
+                diagnostics = doc.diagnostics
+            } else { diagnostics = [] }
+            message = ready ? "Connected. Place the editor cursor on a Rust symbol." : "Starting rust-analyzer…"
         } catch { stop(error.localizedDescription) }
+    }
+
+    func closed(_ path: [String]) {
+        approval?.paths.remove(path)
+        if approval?.paths.isEmpty == true { approval = nil }
+        guard let doc = documents.removeValue(forKey: path) else { return }
+        do {
+            try invalidateRequests()
+            if doc.version > 0 { try notify("textDocument/didClose", ["textDocument": ["uri": doc.uri]]) }
+        } catch { stop(error.localizedDescription) }
+    }
+
+    private func invalidateRequests() throws {
+        version += 1
+        debounce?.cancel()
+        if let pending {
+            try notify("$/cancelRequest", ["id": pending.id])
+            self.pending = nil
+            timeout?.cancel()
+            message = "Cursor or document changed. Request again."
+        }
+        choices = []
+        suggestions = []
     }
     private func armTimeout() {
         timeout?.cancel()
@@ -199,9 +316,11 @@ final class RustAnalysis: ObservableObject {
     }
     func edited(_ changed: [String], suggest: Bool = false) {
         guard active, documents[changed] != nil else { return }
-        choices = []
-        diagnostics = []
-        suggestions = []
+        do {
+            if pending != nil || !choices.isEmpty || !suggestions.isEmpty { try invalidateRequests() }
+        } catch { stop(error.localizedDescription); return }
+        documents[changed]?.diagnostics = []
+        if changed == path && !diagnostics.isEmpty { diagnostics = [] }
         debounce?.cancel()
         debounce = Task {
             do { try await Task.sleep(nanoseconds: 250_000_000) } catch { return }
@@ -212,16 +331,34 @@ final class RustAnalysis: ObservableObject {
                     b.selection.length == 0, b.selection.location > 0,
                     b.selection.location <= (b.text as NSString).length
                 {
-                    let prefix = (b.text as NSString).substring(to: b.selection.location)
-                    if let last = prefix.last, last.isLetter || last.isNumber || last == "_" || last == "." {
+                    let text = b.text as NSString
+                    let previous = text.rangeOfComposedCharacterSequence(at: b.selection.location - 1)
+                    if let last = text.substring(with: previous).first,
+                        last.isLetter || last.isNumber || last == "_" || last == "."
+                    {
                         request("completion", inline: true)
                     }
                 }
             } catch { stop(error.localizedDescription) }
         }
     }
+
+    private func checkDocumentSizes() throws {
+        var total = 0
+        for key in documents.keys {
+            guard let buffer = workspace?.buffers[key], !buffer.large else {
+                throw LSPError.invalid("An analyzed document closed or exceeded the size limit.")
+            }
+            total += buffer.text.utf8.count
+        }
+        guard total <= 1024 * 1024 else {
+            throw LSPError.invalid("Open Rust sources exceed the 1 MiB session limit.")
+        }
+    }
+
     private func update() throws {
         guard ready else { return }
+        try checkDocumentSizes()
         for key in Array(documents.keys) {
             guard var doc = documents[key], let b = workspace?.buffers[key], !b.large else {
                 throw LSPError.invalid("An analyzed document closed or exceeded the size limit.")
@@ -250,7 +387,7 @@ final class RustAnalysis: ObservableObject {
     }
     func request(_ method: String, newName: String = "", inline: Bool = false) {
         do {
-            guard ready, let b = workspace?.buffers[path] else { return }
+            guard ready, let b = workspace?.buffers[path], let uri = documents[path]?.uri else { return }
             try update()
             if !inline { debounce?.cancel() }
             automatic = inline
@@ -285,16 +422,25 @@ final class RustAnalysis: ObservableObject {
                 try wire?.send(reply)
             } else if method == "textDocument/publishDiagnostics",
                 let location = params["uri"] as? String,
-                remote?.local(location) == Array(path.dropFirst()), let doc = documents[path],
+                let parts = remote?.local(location), let project = approval?.project,
+                let doc = documents[[project] + parts], doc.version > 0,
                 (params["version"] as? Int ?? doc.version) == doc.version,
-                workspace?.buffers[path]?.text.utf8.elementsEqual(snapshot.utf8) == true
+                workspace?.buffers[[project] + parts]?.text.utf8.elementsEqual(doc.snapshot.utf8) == true
             {
-                diagnostics = (params["diagnostics"] as? [LSPObject] ?? []).prefix(100).compactMap { item in
+                let target = [project] + parts
+                let messages = (params["diagnostics"] as? [LSPObject] ?? []).prefix(100).compactMap { item -> String? in
                     guard let value = item["message"] as? String else { return nil }
                     let start = (item["range"] as? LSPObject)?["start"] as? [String: Int]
                     return
                         "Line \((start?["line"].flatMap { (0..<Int.max).contains($0) ? $0 + 1 : nil }) ?? 0) · "
                         + String(value.prefix(1000))
+                }
+                documents[target]?.diagnostics = messages
+                if target == path { diagnostics = messages }
+            } else if method == "window/logMessage" || method == "window/showMessage" {
+                if let type = params["type"] as? Int, type <= 2, let text = params["message"] as? String,
+                    let hint = AnalyzerLaunch.toolchainHint(text) {
+                    toolchainHint = hint
                 }
             }
             return
@@ -304,12 +450,18 @@ final class RustAnalysis: ObservableObject {
             guard let caps = (obj["result"] as? LSPObject)?["capabilities"] as? LSPObject,
                 (caps["positionEncoding"] as? String ?? "utf-16") == "utf-16",
                 let b = workspace?.buffers[path], !b.large
-            else { throw LSPError.invalid("Analyzer initialization failed.") }
+            else {
+                let detail = (obj["error"] as? LSPObject)?["message"] as? String ?? ""
+                throw LSPError.invalid(AnalyzerLaunch.toolchainHint(detail)
+                    ?? "rust-analyzer could not initialize with UTF-16 positions. Check its version and Cargo setup.")
+            }
             timeout?.cancel()
-            version = 0
             try notify("initialized", [:])
             ready = true
             try update()
+            if let approval {
+                UserDefaults.standard.set(approval.root.url.path, forKey: Self.directoryKey(project: approval.project, server: approval.server))
+            }
             message = "Connected. Place the editor cursor on a Rust symbol."
             return
         }
@@ -321,7 +473,14 @@ final class RustAnalysis: ObservableObject {
             return
         }
         if let error = obj["error"] as? LSPObject {
-            message = String((error["message"] as? String ?? "Request failed.").prefix(1000))
+            let detail = error["message"] as? String ?? ""
+            if (error["code"] as? Int) == -32801 || detail.lowercased() == "content modified" {
+                message = "Content modified"
+            } else if (error["code"] as? Int) == -32800 {
+                message = "Analyzer request cancelled."
+            } else {
+                message = AnalyzerLaunch.toolchainHint(detail) ?? "Analyzer could not complete \(req.method). Retry after indexing."
+            }
             return
         }
         let result = obj["result"]
@@ -358,20 +517,21 @@ final class RustAnalysis: ObservableObject {
             }
             if automatic { suggestions = Array(choices.prefix(6)) }
         case "rename":
-            do { try reviewRename(result, expected: req.version) } catch {
+            do { try reviewRename(result, expected: req.version, offset: req.offset) } catch {
                 message = error.localizedDescription
             }
         default:
             let locations = result as? [LSPObject] ?? (result as? LSPObject).map { [$0] } ?? []
             for loc in locations.prefix(100) {
-                guard let link = loc["uri"] as? String, let parts = remote?.local(link),
-                    let range = loc["range"] as? LSPObject,
+                guard let link = (loc["uri"] ?? loc["targetUri"]) as? String, let parts = remote?.local(link),
+                    let range = (loc["range"] ?? loc["targetSelectionRange"]) as? LSPObject,
                     let row = (range["start"] as? [String: Int])?["line"],
                     (0..<Int.max).contains(row), let project = path.first
                 else { continue }
                 choices.append(
                     AnalysisChoice(label: "\(parts.joined(separator:"/")) · \(row + 1)") { [weak self] in
-                        guard let self, current(req.version), let workspace else {
+                        guard let self, current(req.version), let workspace,
+                            workspace.buffers[path]?.selection.location == req.offset else {
                             throw LSPError.invalid("Location expired.")
                         }
                         let target = [project] + parts
@@ -386,7 +546,7 @@ final class RustAnalysis: ObservableObject {
         }
         if !choices.isEmpty { message = "\(choices.count) results" }
     }
-    private func reviewRename(_ result: Any?, expected: Int) throws {
+    private func reviewRename(_ result: Any?, expected: Int, offset: Int) throws {
         guard let edit = result as? LSPObject, let project = path.first else {
             throw LSPError.invalid("No rename available.")
         }
@@ -425,7 +585,8 @@ final class RustAnalysis: ObservableObject {
             separator: ", ")
         choices.append(
             AnalysisChoice(label: "Apply \(count) rename edits · " + files) { [weak self] in
-                guard let self, current(expected), let workspace else {
+                guard let self, current(expected), let workspace,
+                    workspace.buffers[path]?.selection.location == offset else {
                     throw LSPError.invalid("Documents changed. Request rename again.")
                 }
                 for (target, replacement) in proposed { workspace.edit(target, text: replacement) }

@@ -8,11 +8,11 @@ final class Workspace: ObservableObject {
     @Published var recent = UserDefaults.standard.stringArray(forKey: "recent") ?? []
     let analysis = RustAnalysis()
     @Published var project: String? {
-        didSet { if project != oldValue && analysis.active { analysis.stop() } }
+        didSet { if project != oldValue { analysis.reset() } }
     }
     @Published var tree: [[String]: [Entry]] = [:]
     @Published var file: [String]? {
-        didSet { if file != oldValue && analysis.active { analysis.stop() } }
+        didSet { if file != oldValue { analysis.focus(file) } }
     }
     struct Buffer {
         var text: String
@@ -157,13 +157,13 @@ final class Workspace: ObservableObject {
     func closeTab(_ path: [String]) async throws {
         autosaves.removeValue(forKey: path)?.cancel()
         journals.removeValue(forKey: path)?.cancel()
+        analysis.closed(path)
         buffers.removeValue(forKey: path)
         tabs.removeAll { $0 == path }
         if secondary == path { secondary = nil }
         if file == path {
-            file = nil
             if let next = tabs.last { activate(next) }
-            else { UserDefaults.standard.removeObject(forKey: "file") }
+            else { file = nil; UserDefaults.standard.removeObject(forKey: "file") }
         }
         persistTabs()
     }
@@ -396,13 +396,15 @@ final class Workspace: ObservableObject {
         if let newName { try await disk.rename(path, to: newName) }
         else { try await disk.delete(path) }
         let removed = tabs.filter { $0.starts(with: path) }
-        for tab in removed { buffers.removeValue(forKey: tab) }
+        for tab in removed {
+            analysis.closed(tab)
+            buffers.removeValue(forKey: tab)
+        }
         tabs.removeAll { $0.starts(with: path) }
         if let secondary, removed.contains(secondary) { self.secondary = nil }
         if let file, removed.contains(file) {
-            self.file = nil
             if let next = tabs.last { activate(next) }
-            else { UserDefaults.standard.removeObject(forKey: "file") }
+            else { self.file = nil; UserDefaults.standard.removeObject(forKey: "file") }
         }
         persistTabs()
         tree = tree.filter { !$0.key.starts(with: path) }

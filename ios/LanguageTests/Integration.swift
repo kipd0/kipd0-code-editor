@@ -4,11 +4,13 @@ import Foundation
 
 protocol ObservableObject {}
 @propertyWrapper struct Published<T> { var wrappedValue: T }
-struct Item {
+final class Item {
     var bytes: Data
+    init(bytes: Data) { self.bytes = bytes }
     func read() throws -> Data? { bytes }
 }
 struct Server {
+    var id = UUID()
     var root = ".", shell = "POSIX", host = "127.0.0.1"
     let port: Int, user: String
     var keyAuth = true
@@ -52,20 +54,23 @@ struct GitFailure: LocalizedError {
 
     @MainActor private static func exercise(_ analysis: RustAnalysis) async throws {
         let args = CommandLine.arguments
-        let server = Server(
+        var server = Server(
             port: Int(args[1])!, user: args[2], trust: Item(bytes: Data(base64Encoded: args[3])!))
         let secret = try String(contentsOfFile: args[4], encoding: .utf8)
+        server.credential = Item(bytes: Data(secret.utf8))
         let root = args[5]
         let workspace = Workspace()
+        defer { RustAnalysis.forgetDirectory(project: "fixture", server: server) }
         let path = workspace.file!
         let source = try String(contentsOfFile: root + "/src/main.rs", encoding: .utf8)
         workspace.buffers[path] = .init(text: source, selection: NSRange(location: 0, length: 0))
         let other = ["fixture", "src", "other.rs"]
         let otherSource = try String(contentsOfFile: root + "/src/other.rs", encoding: .utf8)
         workspace.buffers[other] = .init(text: otherSource, selection: NSRange(location: 0, length: 0))
-        func start() {
+        func start(restore: Bool = false) {
             analysis.start(
-                server, secret: secret, directory: root, workspace: workspace, includeOpenRustFiles: true)
+                server, secret: "", directory: root, workspace: workspace, includeOpenRustFiles: true,
+                restoreOnForeground: restore)
         }
         func until(_ condition: () -> Bool) async throws {
             for _ in 0..<300 {
@@ -77,7 +82,18 @@ struct GitFailure: LocalizedError {
         }
         start()
         try await until { analysis.ready }
+        precondition(RustAnalysis.savedDirectory(project: "fixture", server: server) == root)
+        precondition(RustAnalysis.savedDirectory(project: "another-project", server: server) == nil)
+        var otherServer = server
+        otherServer.id = UUID()
+        precondition(RustAnalysis.savedDirectory(project: "fixture", server: otherServer) == nil)
+        analysis.suspend()
+        analysis.enterForeground()
+        analysis.resumeIfRequested()
+        precondition(!analysis.active && analysis.canReconnect)
         // Cancel an established channel and immediately supersede a queued restart.
+        analysis.reconnect()
+        try await until { analysis.ready }
         analysis.stop()
         start()
         start()
@@ -116,6 +132,17 @@ struct GitFailure: LocalizedError {
         guard analysis.choices.contains(where: { $0.label.contains("src/other.rs") }) else {
             throw GitFailure("Cross-file reference missing.")
         }
+        workspace.file = other
+        analysis.focus(other)
+        precondition(analysis.ready && analysis.path == other && analysis.choices.isEmpty)
+        let otherOffset = (otherSource as NSString).range(of: "square").location + 1
+        workspace.select(other, range: NSRange(location: otherOffset, length: 0))
+        try await query("definition")
+        guard analysis.choices.contains(where: { $0.label.contains("src/main.rs") }) else {
+            throw GitFailure("Definition missing after switching to an approved tab: " + analysis.message)
+        }
+        workspace.file = path
+        analysis.focus(path)
         try await query("definition")
         guard let definition = analysis.choices.first else { throw GitFailure("Definition missing.") }
         try definition.action()
@@ -158,8 +185,50 @@ struct GitFailure: LocalizedError {
         try await until { !analysis.diagnostics.isEmpty }
         let disk = try String(contentsOfFile: root + "/src/main.rs", encoding: .utf8)
         precondition(disk == source)
+        let otherDisk = try String(contentsOfFile: root + "/src/other.rs", encoding: .utf8)
+        precondition(otherDisk == otherSource)
+
+        start(restore: true)
+        try await until { analysis.ready }
+        analysis.suspend()
+        analysis.suspend()
+        precondition(!analysis.active)
+        analysis.enterForeground()
+        analysis.resumeIfRequested()
+        try await until { analysis.ready && analysis.path == path }
+        analysis.closed(other)
+        precondition(analysis.active)
+        workspace.file = other
+        analysis.focus(other)
+        precondition(!analysis.active && !analysis.canReconnect)
+        workspace.file = path
+        precondition(analysis.canReconnect)
+        analysis.reconnect()
+        try await until { analysis.ready }
+        analysis.suspend()
+        let pinned = server.trust.bytes
+        server.trust.bytes = Data(repeating: 0xff, count: pinned.count)
+        analysis.enterForeground()
+        analysis.resumeIfRequested()
+        precondition(!analysis.active && !analysis.canReconnect)
+        precondition(analysis.message.contains("trusted host key changed"))
+        server.trust.bytes = pinned
+
+        func checkLaunchFailure(_ directory: String, _ expected: String) async throws {
+            analysis.start(server, secret: "", directory: directory, workspace: workspace)
+            for _ in 0..<100 where analysis.active { try await Task.sleep(nanoseconds: 100_000_000) }
+            guard !analysis.active, analysis.message.contains(expected) else {
+                throw GitFailure("Expected analyzer launch error: " + analysis.message)
+            }
+            precondition(RustAnalysis.savedDirectory(project: "fixture", server: server) == root)
+        }
+        try await checkLaunchFailure(root + "/missing", "Cannot open the remote Cargo directory")
+        try await checkLaunchFailure(root + "/src", "Cargo.toml is missing")
+        let alias = root + " link"
+        try FileManager.default.createSymbolicLink(atPath: alias, withDestinationPath: root)
+        try await checkLaunchFailure(alias, "resolves to a different path")
         print(
-            "PASS rust-analyzer over pinned SSH: definition, hover, references, rename, incremental completion, diagnostics and unchanged remote source"
+            "PASS rust-analyzer over pinned SSH: analysis tools, approved tab switching, foreground reconnect, scoped directory recall, launch errors and unchanged remote source"
         )
     }
 }

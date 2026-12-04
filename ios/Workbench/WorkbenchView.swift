@@ -141,9 +141,16 @@ struct WorkbenchView: View {
         .onChange(of: model.project) { _ in closePreview() }
         .onChange(of: phase) { phase in
             if phase == .active {
-                if model.project != nil { model.run { try await model.refreshOpenFiles() } }
+                model.analysis.enterForeground()
+                if model.project != nil && !model.busy {
+                    model.run {
+                        do { try await model.refreshOpenFiles() }
+                        catch { model.analysis.resumeIfRequested(afterRefresh: false); throw error }
+                        model.analysis.resumeIfRequested()
+                    }
+                } else { model.analysis.resumeIfRequested(afterRefresh: false) }
             } else {
-                if model.analysis.active { model.analysis.stop("Analysis stopped while the app was inactive.") }
+                model.analysis.suspend()
                 Task {
                     do { try await model.flushDrafts() } catch { model.error = error.localizedDescription }
                 }
@@ -560,7 +567,15 @@ struct WorkbenchView: View {
                          onEdit: { model.nativeEdit(path, text: $0, range: $1, length: $2) },
                          onSelect: { model.select(path, range: $0, native: true) },
                          size: size, filename: path.last ?? "", theme: theme, primary: primary, notify: { model.error = $0 }).id(path)
-            if primary { AnalysisBar(analysis: model.analysis) { rustTools = true } }
+            if primary && path.last?.hasSuffix(".rs") == true {
+                AnalysisBar(analysis: model.analysis, canStart: buffer?.large == false) {
+                    dismissKeyboard()
+                    rustTools = true
+                } setup: {
+                    dismissKeyboard()
+                    servers = true
+                }
+            }
             if !completion.1.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {

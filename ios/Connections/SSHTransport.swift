@@ -23,7 +23,7 @@ final class SSHJob: @unchecked Sendable {
         if stopped { throw CancellationError() }
     }
 
-    private func perform<T>(_ server: Server, secret: String, _ work: (OpaquePointer) throws -> T) throws -> T {
+    private func perform<T>(_ server: Server, secret: String, expectedPin: Data?, _ work: (OpaquePointer) throws -> T) throws -> T {
         guard let client = ws_new() else { throw GitFailure("Could not initialize SSH.") }
         defer {
             lock.lock()
@@ -39,6 +39,9 @@ final class SSHJob: @unchecked Sendable {
         var hash = [UInt8](repeating: 0, count: 32)
         try checkedSSH(ws_connect(client, server.host, Int32(server.port), &hash))
         let pin = try server.trust.read()
+        if let expectedPin, pin != expectedPin {
+            throw GitFailure("The trusted host key changed. Review the server and start analysis again.")
+        }
         guard pin == Data(hash) else { throw HostChallenge(server: server, old: pin, new: Data(hash)) }
         let login = try secret.isEmpty ? server.credential.read().flatMap { String(data: $0, encoding: .utf8) } ?? "" : secret
         guard !login.isEmpty, !login.contains("\0") else { throw GitFailure("Enter a password or import an unencrypted private key.") }
@@ -46,12 +49,12 @@ final class SSHJob: @unchecked Sendable {
         return try work(client)
     }
 
-    func run<T>(_ server: Server, secret: String, _ work: @escaping (OpaquePointer) throws -> T) async throws -> T {
+    func run<T>(_ server: Server, secret: String, expectedPin: Data? = nil, _ work: @escaping (OpaquePointer) throws -> T) async throws -> T {
         try server.validate()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
-                    continuation.resume(with: Result { try self.perform(server, secret: secret, work) })
+                    continuation.resume(with: Result { try self.perform(server, secret: secret, expectedPin: expectedPin, work) })
                 }
             }
         } onCancel: { self.cancel() }
@@ -82,8 +85,8 @@ final class SSHBuffers {
     private static let output: WSOutput = { ctx, buffer, count, stream in
         guard let buffer else { return }
         let target = object(ctx)
-        if let sink = target.standardOutput {
-            if stream == 0 { sink(Data(bytes: buffer, count: count)) }
+        if stream == 0, let sink = target.standardOutput {
+            sink(Data(bytes: buffer, count: count))
             return
         }
         if let terminal = target.terminalOutput { terminal(Data(bytes: buffer, count: count)); return }
