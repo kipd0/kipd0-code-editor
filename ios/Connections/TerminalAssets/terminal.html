@@ -17,6 +17,7 @@ body { display: flex; flex-direction: column; }
 nav { display: none; flex: none; overflow-x: auto; background: var(--chrome); border-top: 1px solid var(--separator); }
 body:focus-within nav { display: flex; }
 button {
+    touch-action: manipulation;
     font: 13px ui-monospace, monospace;
     min-height: 44px;
     min-width: 44px;
