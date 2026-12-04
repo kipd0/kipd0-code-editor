@@ -1,9 +1,31 @@
 'use strict';
-const terminal = new Terminal({scrollback: 1500, fontSize: 14});
+const terminal = new Terminal({
+    scrollback: 1500,
+    fontSize: 14,
+    fontFamily: 'ui-monospace, Menlo, monospace',
+    minimumContrastRatio: 4.5,
+    theme: {background: '#111319', foreground: '#e0e5f0'},
+});
 const fit = new FitAddon.FitAddon();
 const bridge = window.webkit.messageHandlers.terminal;
+const surface = document.getElementById('terminal');
 terminal.loadAddon(fit);
-terminal.open(document.getElementById('terminal'));
+terminal.open(surface);
+window.applyTerminalPalette = colors => {
+    for (const key of ['terminal', 'chrome', 'separator', 'primary', 'accent', 'selection']) {
+        if (!/^#[0-9a-f]{6}$/i.test(colors[key])) return;
+    }
+    for (const key of ['terminal', 'chrome', 'separator', 'primary', 'accent', 'selection']) {
+        document.documentElement.style.setProperty('--' + key, colors[key]);
+    }
+    terminal.options.theme = {
+        background: colors.terminal,
+        foreground: colors.primary,
+        cursor: colors.accent,
+        cursorAccent: colors.terminal,
+        selectionBackground: colors.selection,
+    };
+};
 const bar = document.querySelector('nav');
 const modifiers = new Map();
 function send(input) {
@@ -36,8 +58,12 @@ for (const key of ['ESC', 'TAB', 'CTRL', 'ALT', '←', '↓', '↑', '→', 'HOM
 }
 terminal.onData(send);
 terminal.onResize(({cols, rows}) => bridge.postMessage({cols, rows}));
-new ResizeObserver(() => fit.fit()).observe(document.getElementById('terminal'));
+function resize() {
+    // Detaching or collapsing the dock should not replace the last useful PTY size.
+    if (surface.clientWidth > 0 && surface.clientHeight > 0) fit.fit();
+}
+new ResizeObserver(resize).observe(surface);
 window.receive = base64 => terminal.write(Uint8Array.from(atob(base64), c => c.charCodeAt(0)),
     () => bridge.postMessage({drained:true}));
-fit.fit();
+resize();
 bridge.postMessage({ready:true});

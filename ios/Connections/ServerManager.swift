@@ -46,11 +46,16 @@ struct ServerManager: View {
     @Environment(\.dismiss) private var dismiss
     let project: String
     let workspace: Workspace
+    let canOpenTerminal: Bool
+    let openTerminal: ((Server, String) -> Void)?
     let showEditor: () -> Void
-    init(project: String, workspace: Workspace, showEditor: @escaping () -> Void) {
+    init(project: String, workspace: Workspace, canOpenTerminal: Bool = true,
+         openTerminal: ((Server, String) -> Void)? = nil, showEditor: @escaping () -> Void) {
         self.showEditor = showEditor
         self.project = project
         self.workspace = workspace
+        self.canOpenTerminal = canOpenTerminal
+        self.openTerminal = openTerminal
         _saved = AppStorage(wrappedValue: Data(), "servers.v1." + project)
     }
     var body: some View {
@@ -58,7 +63,10 @@ struct ServerManager: View {
             List {
                 if !error.isEmpty { Text(error).foregroundStyle(.red) }
                 ForEach(servers) { server in
-                    NavigationLink { ServerDetail(server: server, workspace: workspace, project: project, showEditor: showEditor) } label: {
+                    NavigationLink {
+                        ServerDetail(server: server, workspace: workspace, project: project,
+                                     canOpenTerminal: canOpenTerminal, openDockTerminal: openTerminal, showEditor: showEditor)
+                    } label: {
                         VStack(alignment: .leading) {
                             Text(server.label)
                             Text("\(server.user)@\(server.host) · \(server.port)").font(.caption)
@@ -182,6 +190,8 @@ private struct ServerDetail: View {
     let server: Server
     let workspace: Workspace
     let project: String
+    let canOpenTerminal: Bool
+    let openDockTerminal: ((Server, String) -> Void)?
     let showEditor: () -> Void
     @State private var secret = ""
     @State private var status = ""
@@ -228,7 +238,7 @@ private struct ServerDetail: View {
             Section("Remote terminal") {
                 Button("New SSH Terminal") {
                     openTerminal()
-                }.disabled(sessions.filter { !$0.finished }.count >= 4)
+                }.disabled(!canOpenTerminal || sessions.filter { !$0.finished }.count >= 4)
                 ForEach(sessions) { session in
                     Button("Open terminal #\(session.number)") { presented = session }
                 }
@@ -295,7 +305,12 @@ private struct ServerDetail: View {
         .onDisappear { disconnect() }
     }
     private func openTerminal() {
-        guard sessions.filter({ !$0.finished }).count < 4 else { return }
+        guard canOpenTerminal, sessions.filter({ !$0.finished }).count < 4 else { return }
+        if let openDockTerminal {
+            openDockTerminal(server, secret)
+            secret = ""
+            return
+        }
         // Retain recent disconnected screens so their scrollback stays accessible.
         while sessions.count >= 8, let index = sessions.firstIndex(where: { $0.finished }) {
             sessions.remove(at: index)

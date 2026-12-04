@@ -3,14 +3,30 @@ import UniformTypeIdentifiers
 
 private enum SyncRequest {
     case detect, readJob(BuildRecord, Bool), cancelJob(BuildRecord), jobArtifact(BuildRecord, String)
-    case command(SyncPlan, Set<String>, BuildAction), artifact(String)
+    case command(SyncPlan, Set<String>, BuildAction, String, BuildSettings), artifact(String)
     case preview, apply(SyncPlan, Set<String>), recover(SyncPlan), resetHistory
+
+    var syncStatus: String? {
+        switch self {
+        case .preview: return "Checking sync"
+        case .apply, .command: return "Applying sync"
+        case .recover: return "Recovering sync"
+        case .resetHistory: return "Resetting sync history"
+        default: return nil
+        }
+    }
 }
 
 private enum SyncOutcome {
     case message(String), jobLog(BuildRecord, Data, Bool)
-    case built(BuildRecord, Set<String>), artifact(String, Data)
+    case built(BuildRecord, Set<String>, BuildSettings), artifact(String, Data)
     case preview(SyncPlan, UInt64), applied(SyncResult), recovered, historyReset
+}
+
+private struct SyncConfirmation {
+    let request: SyncRequest
+    let button: String
+    let message: String
 }
 
 @MainActor
@@ -31,13 +47,19 @@ struct SyncPanel: View {
     @State private var task: Task<Void, Never>?
     @State private var operationID: UUID?
     @State private var status = ""
-    @State private var confirming = false
+    @State private var confirmation: SyncConfirmation?
     @State private var confirmingReset = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
+    @Environment(\.workbenchPalette) private var palette
 
     let builds: Bool
+    let embedded: Bool
     let showEditor: () -> Void
+    private let requestedAction: Binding<BuildAction>?
+    private let onSyncStatus: (String?) -> Void
+    private let onBuildLocations: ([BuildLocation]) -> Void
+    private let openBuildLocation: ((BuildLocation) -> Void)?
     private let historyKey: String
     @AppStorage private var profileData: Data
     private var profiles: [String: BuildSettings] {
@@ -56,7 +78,8 @@ struct SyncPanel: View {
         Binding(get: { settings }, set: { saveProfile($0, named: selectedProfile) })
     }
     @AppStorage private var history: Data
-    @State private var action = BuildAction.build
+    @State private var selectedAction = BuildAction.build
+    private var action: BuildAction { requestedAction?.wrappedValue ?? selectedAction }
     @State private var output = BuildOutput()
     @State private var log = ""
     @State private var locations = [BuildLocation]()
@@ -66,8 +89,17 @@ struct SyncPanel: View {
     @State private var filename = ""
 
     init(workspace: Workspace, project: String, server: Server, secret: Binding<String>,
-         builds: Bool = false, showEditor: @escaping () -> Void = {}) {
+         builds: Bool = false, embedded: Bool = false, requestedAction: Binding<BuildAction>? = nil,
+         onSyncStatus: @escaping (String?) -> Void = { _ in },
+         onBuildLocations: @escaping ([BuildLocation]) -> Void = { _ in },
+         openBuildLocation: ((BuildLocation) -> Void)? = nil,
+         showEditor: @escaping () -> Void = {}) {
         self.builds = builds
+        self.embedded = embedded
+        self.requestedAction = requestedAction
+        self.onSyncStatus = onSyncStatus
+        self.onBuildLocations = onBuildLocations
+        self.openBuildLocation = openBuildLocation
         self.showEditor = showEditor
         let keyPrefix = "build.v1." + project + "." + server.credential.account
         historyKey = keyPrefix + ".history"
@@ -87,96 +119,165 @@ struct SyncPanel: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("Saved project files") {
-                    Text(workspace.externalNames[project] ?? project)
-                    if workspace.anyDirty {
-                        Button("Save All Locally") { workspace.run { try await workspace.save() } }
-                    }
-                    if let error = workspace.error { Text(error).foregroundStyle(.red) }
+        Group {
+            if embedded {
+                VStack(spacing: 0) {
+                    dockHeader
+                    palette.separator.frame(height: 1)
+                    fields
                 }
+                .background(palette.terminal)
+            } else {
+                NavigationStack {
+                    fields.navigationTitle(builds ? "Remote Builds" : "Batch Sync")
+                        .toolbar { Button("Done") { dismiss() } }
+                }
+            }
+        }
+        .textInputAutocapitalization(.never).autocorrectionDisabled()
+        .task(id: executing) {
+            guard executing else { return }
+            while !Task.isCancelled {
+                if let latest = output.display() { log = latest }
+                do { try await Task.sleep(nanoseconds: 200_000_000) } catch { break }
+            }
+        }
+        .onChange(of: persistentJobs) { _ in invalidate() }
+        .onChange(of: folder) { _ in invalidate() }
+        .onChange(of: include) { _ in invalidate() }
+        .onChange(of: exclude) { _ in invalidate() }
+        .onChange(of: verifyUnchanged) { _ in invalidate() }
+        .onDisappear {
+            operationID = nil
+            task?.cancel()
+        }
+        .onChange(of: phase) { if $0 == .background { task?.cancel() } }
+        .fileExporter(isPresented: $exporting, document: exportFile, contentType: .data, defaultFilename: filename) { result in
+            if case .failure(let error) = result { status = error.localizedDescription }
+            exportFile = nil
+        }
+        .confirmationDialog("Reset sync history?", isPresented: $confirmingReset, titleVisibility: .visible) {
+            Button("Reset Sync History", role: .destructive) { start(.resetHistory) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Forget the saved sync history for \(server.user)@\(server.host):\(server.port) · \(server.root) / \(folder). No project files or build history will be changed. The next preview is a first sync: differing existing files require review, and remote-only files are preserved.")
+        }
+        .alert(builds ? "Sync and execute on server?" : "Apply reviewed changes?",
+               isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
+               presenting: confirmation) { reviewed in
+            Button("Cancel", role: .cancel) {}
+            Button(reviewed.button) { start(reviewed.request) }
+        } message: { reviewed in
+            Text(reviewed.message)
+        }
+    }
+
+    private var dockHeader: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 14) {
+                Label(server.label, systemImage: "server.rack")
+                    .foregroundStyle(palette.secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: 120, alignment: .leading)
+                    .accessibilityLabel("SSH server \(server.label)")
+                if builds {
+                    Picker("Action", selection: requestedAction ?? $selectedAction) {
+                        ForEach(BuildAction.allCases, id: \.self) { Text($0.rawValue) }
+                    }.labelsHidden().disabled(task != nil)
+                }
+                operationControls
+            }
+            .font(.subheadline)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
+        }
+    }
+
+    private var fields: some View {
+        Form {
+            if embedded {
+                if !status.isEmpty { Text(status).textSelection(.enabled) }
+                if let plan { review(plan) }
+                if builds {
+                    commandOutput
+                    DisclosureGroup("Build profile · \(selectedProfile)") { profileFieldsView }
+                    buildArtifacts
+                    buildHistory
+                }
+            }
+            Section(embedded ? "Workspace" : "Saved project files") {
+                Text(workspace.externalNames[project] ?? project)
+                if workspace.anyDirty {
+                    Button("Save All Locally") { workspace.run { try await workspace.save() } }
+                }
+                if let error = workspace.error { Text(error).foregroundStyle(palette.error) }
+            }
+            Section {
+                Text("\(server.user)@\(server.host):\(server.port) · \(server.root)")
+                TextField("Dedicated subfolder", text: $folder).disabled(task != nil)
+            } header: { Text("Remote workspace") } footer: {
+                Text("Choose a private project folder under the SFTP root. Sync creates it when the first file is uploaded.")
+            }
+            if server.shell != "PowerShell" {
+                Section("Optional server helper") {
+                    Toggle(builds ? "Persistent jobs and server-side hashes" : "Use server-side hashes", isOn: $persistentJobs)
+                    Button("Check helper capabilities") { start(.detect) }
+                    if persistentJobs && builds {
+                        Text("Builds use a private copy of reviewed sources. Read logs and retrieve declared outputs from Recent commands.")
+                    }
+                }.disabled(task != nil)
+            }
+            DisclosureGroup("Exclusions and verification") {
+                Text("Default skips include hidden items, credentials, and \(SyncPolicy.generated.joined(separator: ", ")).")
+                TextField("Additional exclude patterns, one per line", text: $exclude, axis: .vertical)
+                TextField("Include hidden or generated sources, one pattern per line", text: $include, axis: .vertical)
+                if builds {
+                    Text(persistentJobs && server.shell != "PowerShell" ? "Builds verify SHA-256 on the server." : "Builds verify all included source files over SFTP.")
+                } else {
+                    Toggle("Also hash locally unchanged remote files", isOn: $verifyUnchanged)
+                    Text(persistentJobs && server.shell != "PowerShell" ? "Full verification compares SHA-256 values computed on the server." : "Normal previews leave unchanged local files alone. Full verification reads their remote contents over SFTP.")
+                        .font(.footnote)
+                }
+            }
+            .disabled(task != nil)
+            if !embedded {
                 Section {
-                    Text("\(server.user)@\(server.host):\(server.port) · \(server.root)")
-                    TextField("Dedicated subfolder", text: $folder).disabled(task != nil)
-                } header: { Text("Remote workspace") } footer: {
-                    Text("Choose a private project folder under the SFTP root. Sync creates it when the first file is uploaded.")
-                }
-                if server.shell != "PowerShell" {
-                    Section("Optional server helper") {
-                        Toggle(builds ? "Persistent jobs and server-side hashes" : "Use server-side hashes", isOn: $persistentJobs)
-                        Button("Check helper capabilities") { start(.detect) }
-                        if persistentJobs && builds {
-                            Text("Builds use a private copy of reviewed sources. Read logs and retrieve declared outputs from Recent commands.")
-                        }
-                    }.disabled(task != nil)
-                }
-                DisclosureGroup("Exclusions and verification") {
-                    Text("Default skips include hidden items, credentials, and \(SyncPolicy.generated.joined(separator: ", ")).")
-                    TextField("Additional exclude patterns, one per line", text: $exclude, axis: .vertical)
-                    TextField("Include hidden or generated sources, one pattern per line", text: $include, axis: .vertical)
-                    if builds {
-                        Text(persistentJobs && server.shell != "PowerShell" ? "Builds verify SHA-256 on the server." : "Builds verify all included source files over SFTP.")
-                    } else {
-                        Toggle("Also hash locally unchanged remote files", isOn: $verifyUnchanged)
-                        Text(persistentJobs && server.shell != "PowerShell" ? "Full verification compares SHA-256 values computed on the server." : "Normal previews leave unchanged local files alone. Full verification reads their remote contents over SFTP.")
-                            .font(.footnote)
-                    }
-                }
-                .disabled(task != nil)
-                Section {
-                    Button("Preview Sync") { start(.preview) }
-                        .disabled(task != nil || workspace.anyDirty || workspace.busy)
-                    if task != nil {
-                        ProgressView()
-                        Button(executing ? "Disconnect (exit may be unknown)" : "Cancel Operation", role: .cancel) { task?.cancel() }
-                    }
+                    operationControls
                     if !status.isEmpty { Text(status).textSelection(.enabled) }
                 }
-                Section {
-                    Button("Reset Sync History…", role: .destructive) { confirmingReset = true }
-                        .disabled(task != nil || workspace.busy)
-                } footer: {
-                    Text("Forget only the saved sync baseline for this project, server and remote folder. Local and remote files are not deleted. Recover interrupted transfers first.")
-                }
+            }
+            Section {
+                Button("Reset Sync History…", role: .destructive) { confirmingReset = true }
+                    .disabled(task != nil || workspace.busy)
+            } footer: {
+                Text("Forget only the saved sync baseline for this project, server and remote folder. Local and remote files are not deleted. Recover interrupted transfers first.")
+            }
+            if !embedded {
                 if let plan { review(plan) }
-                if builds { buildControls }
-            }
-            .textInputAutocapitalization(.never).autocorrectionDisabled()
-            .navigationTitle(builds ? "Remote Builds" : "Batch Sync")
-            .task(id: executing) {
-                guard executing else { return }
-                while !Task.isCancelled {
-                    if let latest = output.display() { log = latest }
-                    do { try await Task.sleep(nanoseconds: 200_000_000) } catch { break }
+                if builds {
+                    Section("Build profile") { profileFieldsView }
+                    commandOutput
+                    buildArtifacts
+                    buildHistory
                 }
             }
-            .toolbar { Button("Done") { dismiss() } }
-            .onChange(of: persistentJobs) { _ in invalidate() }
-            .onChange(of: folder) { _ in invalidate() }
-            .onChange(of: include) { _ in invalidate() }
-            .onChange(of: exclude) { _ in invalidate() }
-            .onChange(of: verifyUnchanged) { _ in invalidate() }
-            .onDisappear { task?.cancel() }
-            .onChange(of: phase) { if $0 == .background { task?.cancel() } }
-            .fileExporter(isPresented: $exporting, document: exportFile, contentType: .data, defaultFilename: filename) { result in
-                if case .failure(let error) = result { status = error.localizedDescription }
-                exportFile = nil
+        }
+        .scrollContentBackground(.hidden)
+        .background(embedded ? palette.terminal : palette.explorer)
+    }
+
+    @ViewBuilder private var operationControls: some View {
+        if task != nil {
+            ProgressView()
+            Button(role: .cancel) { task?.cancel() } label: {
+                Text(executing ? "Disconnect (exit may be unknown)" : "Cancel Operation")
+                    .frame(minHeight: embedded ? 44 : nil)
+                    .contentShape(Rectangle())
             }
-            .confirmationDialog("Reset sync history?", isPresented: $confirmingReset, titleVisibility: .visible) {
-                Button("Reset Sync History", role: .destructive) { start(.resetHistory) }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("Forget the saved sync history for \(server.user)@\(server.host):\(server.port) · \(server.root) / \(folder). No project files or build history will be changed. The next preview is a first sync: differing existing files require review, and remote-only files are preserved.")
-            }
-            .alert(builds ? "Sync and execute on server?" : "Apply reviewed changes?", isPresented: $confirming) {
-                Button("Cancel", role: .cancel) {}
-                Button(builds ? action.rawValue : "Apply") { if let plan { start(builds ? .command(plan, choices, action) : .apply(plan, choices)) } }
-            } message: {
-                if let plan {
-                    Text(summary(plan) + "\n" + plan.destination + (builds ? "\n" + settings.profile(action).command : ""))
-                }
-            }
+        } else {
+            Button { start(.preview) } label: {
+                Text("Preview Sync").frame(minHeight: embedded ? 44 : nil).contentShape(Rectangle())
+            }.disabled(workspace.anyDirty || workspace.busy)
         }
     }
 
@@ -185,8 +286,8 @@ struct SyncPanel: View {
         return !name.isEmpty && name.count <= 64 && profiles[name] == nil
     }
 
-    @ViewBuilder private var buildControls: some View {
-        Section("Build profile") {
+    private var profileFieldsView: some View {
+        Group {
             Picker("Profile", selection: $selectedProfile) {
                 ForEach(profiles.keys.sorted(), id: \.self) { Text($0) }
             }
@@ -199,7 +300,11 @@ struct SyncPanel: View {
                     newProfile = ""
                 }.disabled(!canCreateProfile)
             }
-            Picker("Action", selection: $action) { ForEach(BuildAction.allCases, id: \.self) { Text($0.rawValue) } }
+            if !embedded {
+                Picker("Action", selection: requestedAction ?? $selectedAction) {
+                    ForEach(BuildAction.allCases, id: \.self) { Text($0.rawValue) }
+                }
+            }
             TextField("Working directory (blank for project root)", text: profileFields.directory)
             TextField("Build command", text: profileFields.build, axis: .vertical)
             TextField("Test command", text: profileFields.test, axis: .vertical)
@@ -210,23 +315,36 @@ struct SyncPanel: View {
             }
             TextField("Artifact paths from project root, one per line", text: profileFields.artifacts, axis: .vertical)
         }.disabled(task != nil)
+    }
+
+    @ViewBuilder private var commandOutput: some View {
         if executing || !log.isEmpty {
             Section("Command output · latest 64 KiB") {
                 if executing {
                     Button("Interrupt foreground command (Ctrl+C)") { output.interrupt() }
                 }
                 Text(log).font(.caption.monospaced()).textSelection(.enabled)
+                    .listRowBackground(palette.terminal)
                 ForEach(locations, id: \.self) { location in
                     Button("\(location.path):\(location.line)") { open(location) }
                 }
             }
         }
-        Section("Retrieve from current remote workspace") {
-            ForEach(Array(Set(settings.artifacts.split(whereSeparator: \.isNewline).map(String.init))).sorted(), id: \.self) { path in
-                Button("Export " + path) { start(.artifact(path)) }.disabled(task != nil || !SyncPolicy.validPath(path))
+    }
+
+    @ViewBuilder private var buildArtifacts: some View {
+        let paths = Array(Set(settings.artifacts.split(whereSeparator: \.isNewline).map(String.init))).sorted()
+        if !paths.isEmpty {
+            Section("Retrieve from current remote workspace") {
+                ForEach(paths, id: \.self) { path in
+                    Button("Export " + path) { start(.artifact(path)) }.disabled(task != nil || !SyncPolicy.validPath(path))
+                }
             }
         }
-        if let records = try? JSONDecoder().decode([BuildRecord].self, from: history) {
+    }
+
+    @ViewBuilder private var buildHistory: some View {
+        if let records = try? JSONDecoder().decode([BuildRecord].self, from: history), !records.isEmpty {
             Section("Recent commands") {
                 ForEach(records) { record in
                     VStack(alignment: .leading) {
@@ -249,6 +367,7 @@ struct SyncPanel: View {
     }
 
     private func open(_ location: BuildLocation) {
+        if let openBuildLocation { openBuildLocation(location); return }
         workspace.run {
             let path = [project] + location.path.components(separatedBy: "/")
             try await workspace.load(path)
@@ -271,7 +390,7 @@ struct SyncPanel: View {
                 Button("Recover Interrupted Transfer") { start(.recover(plan)) }
             } else {
                 Text(summary(plan))
-                Button(builds ? "Sync & " + action.rawValue + "…" : "Apply Reviewed Sync…") { confirming = true }
+                Button(builds ? "Sync & " + action.rawValue + "…" : "Apply Reviewed Sync…") { confirm(plan) }
                     .disabled(workspace.anyDirty || workspace.busy || (builds && (settings.profile(action).command.isEmpty ||
                         plan.rows.contains { $0.masksSource || $0.action == .blocked || ($0.needsChoice && !choices.contains($0.path)) })))
             }
@@ -310,11 +429,25 @@ struct SyncPanel: View {
         return "\(uploads.count) uploads (\(uploads.reduce(0) { $0 + $1.bytes }) bytes), \(selected.count - uploads.count) deletions. \(preserved) reviewed paths kept on the server."
     }
 
+    private func confirm(_ plan: SyncPlan) {
+        let description = summary(plan) + "\n" + plan.destination
+        if builds {
+            let action = action, settings = settings
+            confirmation = SyncConfirmation(
+                request: .command(plan, choices, action, selectedProfile, settings),
+                button: action.rawValue, message: description + "\n" + settings.profile(action).command)
+        } else {
+            confirmation = SyncConfirmation(request: .apply(plan, choices), button: "Apply", message: description)
+        }
+    }
+
     private func invalidate() {
         task?.cancel()
         plan = nil
+        confirmation = nil
         choices.removeAll()
         status = ""
+        onSyncStatus(nil)
     }
 
     private func start(_ request: SyncRequest) {
@@ -322,7 +455,7 @@ struct SyncPanel: View {
         let folder = folder, exclude = exclude, include = include, verify = builds || verifyUnchanged
         let server = server, password = secret, project = project
         let id = UUID()
-        let profileName = selectedProfile, settings = settings, historyKey = historyKey
+        let historyKey = historyKey
         let useHelper = persistentJobs && server.shell != "PowerShell"
         let stream = BuildOutput()
         if case .command = request {
@@ -330,11 +463,13 @@ struct SyncPanel: View {
             output = stream
             log = ""
             locations = []
+            onBuildLocations([])
         }
         operationID = id
         plan = nil
         choices.removeAll()
         status = "Connecting to \(server.host)…"
+        if let syncStatus = request.syncStatus { onSyncStatus(syncStatus) }
         task = Task { @MainActor in
             defer { executing = false; operationID = nil; task = nil }
             do {
@@ -398,15 +533,18 @@ struct SyncPanel: View {
                             throw SyncFailure("Artifact changed during download. Retry after the remote writer finishes.")
                         }
                         return .artifact(path, buffer.bytes)
-                    case let .command(plan, choices, action):
+                    case let .command(plan, choices, action, profileName, settings):
                         let record = try settings.execute(action, profileName: profileName, plan: plan, choices: choices,
                                                           engine: engine, client: client, windows: server.shell == "PowerShell",
                                                           output: stream, historyKey: historyKey) {
                             Task { @MainActor in
-                                if operationID == id { executing = true; status = action.rawValue + " running…" }
+                                guard operationID == id else { return }
+                                executing = true
+                                status = action.rawValue + " running…"
+                                onSyncStatus("Build snapshot verified")
                             }
                         }
-                        return .built(record, Set(plan.rows.filter { $0.local != nil }.map(\.path)))
+                        return .built(record, Set(plan.rows.filter { $0.local != nil }.map(\.path)), settings)
                     case .preview: return .preview(try engine.preview(), files.payload.read)
                     case let .apply(plan, choices): return .applied(try engine.apply(plan, choices: choices))
                     case .recover(let plan): try engine.recover(plan); return .recovered
@@ -414,6 +552,7 @@ struct SyncPanel: View {
                     }
                 }
                 try Task.checkCancellation()
+                guard operationID == id else { return }
                 switch result {
                 case .message(let message): status = message
                 case .jobLog(let record, let bytes, let restart):
@@ -423,6 +562,7 @@ struct SyncPanel: View {
                     jobTail = Data(jobTail.suffix(65536))
                     log = String(decoding: jobTail, as: UTF8.self)
                     locations = record.jobLocations ?? []
+                    onBuildLocations(locations)
                     status = record.result + " · read through byte " + String(record.logOffset ?? 0)
 
                 case let .artifact(path, bytes):
@@ -430,22 +570,36 @@ struct SyncPanel: View {
                     exportFile = ExportFile(bytes)
                     exporting = true
                     status = "Downloaded \(bytes.count) bytes."
-                case let .built(record, sources):
+                case let .built(record, sources, settings):
                     if let latest = stream.display() { log = latest }
                     locations = BuildLocation.parse(log, root: record.root, directory: settings.directory, parser: settings.parser).filter { sources.contains($0.path) }
+                    onBuildLocations(locations)
                     status = record.action + " · " + record.result
+                    onSyncStatus("Last build snapshot verified")
                 case let .preview(reviewed, read):
                     plan = reviewed
                     status = reviewed.pending == nil ? "Preview read \(read) remote file bytes. Conflicts and deletions default to keeping the server version." : "Recovery required."
+                    onSyncStatus(reviewed.pending == nil ? "Review sync" : "Sync recovery required")
                 case .applied(let result):
                     status = "Verified \(result.uploaded) uploads (\(result.bytes) bytes) and \(result.deleted) deletions. Kept \(result.kept) unselected conflicts or deletions."
-                case .recovered: status = "Interrupted transfer reconciled. Preview again to continue."
-                case .historyReset: status = "Sync history reset for this remote workspace. No project files were changed. Preview again before syncing."
+                    onSyncStatus(result.kept == 0 ? "Last sync completed" : "Last sync kept conflicts or deletions")
+                case .recovered:
+                    status = "Interrupted transfer reconciled. Preview again to continue."
+                    onSyncStatus("Sync recovered · preview again")
+                case .historyReset:
+                    status = "Sync history reset for this remote workspace. No project files were changed. Preview again before syncing."
+                    onSyncStatus(nil)
                 }
             } catch is HostChallenge {
+                guard operationID == id else { return }
                 status = "Host verification required. Return to the server profile and use Test Connection to verify the fingerprint, then retry."
+                if request.syncStatus != nil, folder == self.folder { onSyncStatus("Verify SSH host") }
             } catch {
+                guard operationID == id else { return }
                 status = Task.isCancelled ? "Connection cancelled. Check the server for unfinished work before retrying." : error.localizedDescription
+                if request.syncStatus != nil, folder == self.folder {
+                    onSyncStatus(Task.isCancelled ? "Sync cancelled" : "Sync needs review")
+                }
             }
         }
     }

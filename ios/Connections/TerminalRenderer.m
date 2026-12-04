@@ -11,3 +11,11 @@ void WSRenderChunk(WKWebView *view, NSString *base64, void (^failed)(void)) {
                 if (error) failed();
             }];
 }
+
+void WSApplyTerminalPalette(WKWebView *view, NSDictionary<NSString *, NSString *> *colors) {
+    [view callAsyncJavaScript:@"window.applyTerminalPalette(colors)"
+                    arguments:@{@"colors": colors}
+                      inFrame:nil
+               inContentWorld:WKContentWorld.pageWorld
+            completionHandler:nil];
+}

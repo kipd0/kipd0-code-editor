@@ -8,6 +8,7 @@ struct AnalysisSetup: View {
     @State private var directory = ""
     @State private var includeTabs = false
     @State private var restoreOnForeground = false
+    @Environment(\.workbenchPalette) private var palette
     let showEditor: () -> Void
 
     private var rustTabs: [[String]] {
@@ -40,7 +41,8 @@ struct AnalysisSetup: View {
                 if analysis.active { showEditor() }
             }.disabled(directory.isEmpty || server.shell == "PowerShell" || !rustTabs.contains { $0 == workspace.file })
             if !analysis.message.isEmpty { Text(analysis.message) }
-        }.navigationTitle("Remote Rust analysis")
+        }.scrollContentBackground(.hidden).background(palette.explorer)
+            .navigationTitle("Remote Rust analysis")
             .onAppear {
                 guard directory.isEmpty, let project = workspace.project else { return }
                 if let saved = RustAnalysis.savedDirectory(project: project, server: server) {
@@ -61,50 +63,123 @@ struct AnalysisSetup: View {
 
 struct AnalysisPanel: View {
     @ObservedObject var analysis: RustAnalysis
+    var embedded = false
+    var buildLocations: [BuildLocation] = []
+    var openBuildLocation: ((BuildLocation) -> Void)?
+    var showEditor: (() -> Void)?
+    var setupAnalysis: (() -> Void)?
     @State private var name = ""
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.workbenchPalette) private var palette
 
     var body: some View {
-        NavigationStack {
+        if embedded {
             List {
-                Section(analysis.path.dropFirst().joined(separator: "/")) {
-                    ForEach(["completion", "hover", "definition", "references"], id: \.self) { method in
-                        Button(method.capitalized) { analysis.request(method) }
-                    }
-                    TextField("New symbol name", text: $name).textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    Button("Review rename") { analysis.request("rename", newName: name) }.disabled(
-                        name.isEmpty)
-                }.disabled(!analysis.ready)
-                Section("Result") {
-                    Text(
-                        analysis.message.isEmpty
-                            ? "Start remote Rust analysis from a server profile." : analysis.message
-                    ).textSelection(.enabled)
-                    if let hint = analysis.toolchainHint { Text(hint).foregroundStyle(.secondary) }
-                    ForEach(analysis.choices) { choice in
-                        Button(choice.label) {
-                            do {
-                                try choice.action()
-                                dismiss()
-                            } catch { analysis.message = error.localizedDescription }
+                if let openBuildLocation, !buildLocations.isEmpty {
+                    Section("Build Output · \(buildLocations.count) locations") {
+                        ForEach(buildLocations, id: \.self) { location in
+                            Button { openBuildLocation(location) } label: {
+                                Label("\(location.path):\(location.line)", systemImage: "arrow.turn.down.right")
+                                    .font(.subheadline.monospaced())
+                            }
                         }
                     }
                 }
-                Section("Diagnostics") {
-                    if analysis.diagnostics.isEmpty { Text("No diagnostics received for this version.") }
-                    ForEach(Array(analysis.diagnostics.enumerated()), id: \.offset) { Text($0.element) }
+                diagnostics
+                if !analysis.choices.isEmpty || !analysis.message.isEmpty { result }
+                if analysis.ready {
+                    DisclosureGroup("Rust language actions") { actions }
                 }
-                if analysis.active {
-                    Button("Stop analysis") {
-                        analysis.stop()
-                        dismiss()
-                    }
-                } else if analysis.canReconnect {
-                    Button("Reconnect Rust Analysis") { analysis.reconnect() }
+                connectionActions
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(palette.terminal)
+        } else {
+            NavigationStack {
+                List {
+                    Section(analysis.path.dropFirst().joined(separator: "/")) { actions }
+                    result
+                    diagnostics
+                    connectionActions
                 }
-            }.navigationTitle("Rust language tools")
+                .scrollContentBackground(.hidden)
+                .background(palette.explorer)
+                .navigationTitle("Rust language tools")
                 .toolbar { Button("Done") { dismiss() } }
+            }
+        }
+    }
+
+    private var actions: some View {
+        Group {
+            ForEach(["completion", "hover", "definition", "references"], id: \.self) { method in
+                Button(method.capitalized) { analysis.request(method) }
+            }
+            TextField("New symbol name", text: $name).textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("Review rename") { analysis.request("rename", newName: name) }.disabled(name.isEmpty)
+        }.disabled(!analysis.ready)
+    }
+
+    private var result: some View {
+        Section("Analysis Result") {
+            Text(analysis.message.isEmpty ? "Start remote Rust analysis from a server profile." : analysis.message)
+                .textSelection(.enabled)
+            if let hint = analysis.toolchainHint { Text(hint).foregroundStyle(palette.secondary) }
+            ForEach(analysis.choices) { choice in
+                Button(choice.label) {
+                    do {
+                        try choice.action()
+                        if embedded { showEditor?() } else { dismiss() }
+                    } catch { analysis.message = error.localizedDescription }
+                }
+            }
+        }
+    }
+
+    private var diagnostics: some View {
+        Section("Rust Diagnostics") {
+            if let items = analysis.diagnosticItems {
+                if items.isEmpty { Text("No diagnostics for the current source.").foregroundStyle(palette.secondary) }
+                ForEach(Array(items.enumerated()), id: \.offset) { entry in
+                    HStack(alignment: .top, spacing: 8) {
+                        let icon = diagnosticIcon(entry.element.severity)
+                        Image(systemName: icon.symbol).foregroundStyle(icon.color)
+                            .accessibilityLabel(icon.label)
+                        Text(entry.element.display).textSelection(.enabled)
+                    }.listRowBackground(embedded ? palette.terminal : palette.toolbar)
+                }
+            } else {
+                Text(analysis.active ? "Waiting for diagnostics for the current source." : "Rust analysis is inactive.")
+                    .foregroundStyle(palette.secondary)
+            }
+        }
+    }
+
+    private func diagnosticIcon(_ severity: RustDiagnostic.Severity?) -> (symbol: String, color: Color, label: String) {
+        switch severity {
+        case .error: return ("xmark.circle", palette.error, "Error")
+        case .warning: return ("exclamationmark.triangle", palette.warning, "Warning")
+        case .hint: return ("lightbulb", palette.secondary, "Hint")
+        case .information: return ("info.circle", palette.secondary, "Information")
+        case nil: return ("info.circle", palette.secondary, "Diagnostic")
+        }
+    }
+
+    @ViewBuilder private var connectionActions: some View {
+        if analysis.active {
+            Button("Stop Analysis", role: .destructive) {
+                analysis.stop()
+                if !embedded { dismiss() }
+            }
+        } else {
+            if analysis.canReconnect {
+                Button("Reconnect Rust Analysis") { analysis.reconnect() }
+            }
+            if let setupAnalysis {
+                Button("Rust Setup…", action: setupAnalysis)
+            }
         }
     }
 }
@@ -114,6 +189,7 @@ struct AnalysisBar: View {
     let canStart: Bool
     let tools: () -> Void
     let setup: () -> Void
+    @Environment(\.workbenchPalette) private var palette
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -133,7 +209,8 @@ struct AnalysisBar: View {
                     Button {
                         tools()
                     } label: {
-                        Text("Diagnostics (\(analysis.diagnostics.count))").frame(minHeight: 44)
+                        Text(analysis.diagnosticItems.map { "Diagnostics (\($0.count))" } ?? "Diagnostics")
+                            .frame(minHeight: 44)
                     }
                     ForEach(analysis.suggestions) { choice in
                         Button {
@@ -160,6 +237,6 @@ struct AnalysisBar: View {
                 }
             }
             .buttonStyle(.bordered).padding(.horizontal, 6)
-        }.background(.bar)
+        }.background(palette.toolbar)
     }
 }

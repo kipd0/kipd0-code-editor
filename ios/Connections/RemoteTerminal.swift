@@ -1,6 +1,8 @@
+import Combine
 import os.signpost
 import Darwin
 import SwiftUI
+import UIKit
 import WebKit
 
 // The SSH worker waits for the renderer to consume each chunk. A noisy server cannot
@@ -89,8 +91,11 @@ final class RemoteTerminal: NSObject, ObservableObject, Identifiable, WKNavigati
     private var renderInterval: OSSignpostID?
     private var task: Task<Void, Never>?
     private let job = SSHJob()
-    @Published var state = "Opening terminal…"
-    @Published var finished = false
+    private var ready = false
+    private var colors: [String: String] = [:]
+    @Published private(set) var state = "Opening terminal…"
+    @Published private(set) var finished = false
+    var connected: Bool { !finished && state == "Remote shell" }
 
     init(server: Server, secret: String, number: Int) {
         self.server = server
@@ -104,10 +109,19 @@ final class RemoteTerminal: NSObject, ObservableObject, Identifiable, WKNavigati
         super.init()
         bridge.owner = self
         web.navigationDelegate = self
+        web.isOpaque = false
         guard let url = Bundle.main.url(forResource: "terminal", withExtension: "html", subdirectory: "TerminalAssets")
         else { end("Terminal assets unavailable."); return }
         web.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
     }
+
+    deinit {
+        // A workbench can leave the scene without first changing projects.
+        pipe.close()
+        job.cancel()
+        task?.cancel()
+    }
+
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         let allowed = Bundle.main.url(forResource: "terminal", withExtension: "html", subdirectory: "TerminalAssets")
@@ -127,10 +141,22 @@ final class RemoteTerminal: NSObject, ObservableObject, Identifiable, WKNavigati
         guard !finished else { return }
         if let cols = message["cols"] as? Int, let rows = message["rows"] as? Int { pipe.resize(cols, rows) }
         if let input = message["input"] as? String { send(input) }
-        if message["ready"] as? Bool == true && task == nil { connect() }
+        if message["ready"] as? Bool == true, !ready {
+            ready = true
+            if !colors.isEmpty { WSApplyTerminalPalette(web, colors) }
+            connect()
+        }
     }
     func send(_ text: String) {
+        guard !finished else { return }
         if !pipe.feed(Data(text.utf8)) { end("Input limit exceeded. Session closed.") }
+    }
+    func applyColors(_ colors: [String: String], background: UIColor) {
+        guard colors != self.colors else { return }
+        self.colors = colors
+        web.backgroundColor = background
+        web.underPageBackgroundColor = background
+        if ready { WSApplyTerminalPalette(web, colors) }
     }
     private func connect() {
         state = "Connecting…"
@@ -150,15 +176,22 @@ final class RemoteTerminal: NSObject, ObservableObject, Identifiable, WKNavigati
         }
         let login = secret
         secret = ""
-        task = Task {
+        let job = self.job
+        let server = self.server
+        task = Task { [weak self] in
             do {
-                let code = try await job.run(server, secret: login) { client in
-                    DispatchQueue.main.async { if !self.finished { self.state = "Remote shell" } }
+                let code = try await job.run(server, secret: login) { [weak self] client in
+                    DispatchQueue.main.async {
+                        if let self, !self.finished { self.state = "Remote shell" }
+                    }
                     return try buffers.command(client, text: "", pty: true)
                 }
-                if !finished { end("Shell exited (\(code)).") }
-            } catch is HostChallenge { end("Host verification required. Use Test Connection.") }
-            catch { if !finished { end(error.localizedDescription) } }
+                self?.end("Shell exited (\(code)).")
+            } catch is HostChallenge {
+                self?.end("Host verification required. Use Test Connection.")
+            } catch {
+                self?.end(error.localizedDescription)
+            }
         }
     }
     private func finishRenderInterval() {
@@ -181,9 +214,34 @@ final class RemoteTerminal: NSObject, ObservableObject, Identifiable, WKNavigati
 }
 
 private struct TerminalScreen: UIViewRepresentable {
-    let web: WKWebView
-    func makeUIView(context: Context) -> WKWebView { web }
-    func updateUIView(_ view: WKWebView, context: Context) {}
+    let session: RemoteTerminal
+    @Environment(\.workbenchPalette) private var palette
+
+    func makeUIView(context: Context) -> UIView {
+        let host = UIView()
+        let web = session.web
+        web.translatesAutoresizingMaskIntoConstraints = false
+        host.addSubview(web)
+        NSLayoutConstraint.activate([
+            web.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            web.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            web.topAnchor.constraint(equalTo: host.topAnchor),
+            web.bottomAnchor.constraint(equalTo: host.bottomAnchor)
+        ])
+        return host
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        let colors = palette.colors
+        session.applyColors([
+            "terminal": colors.terminal, "chrome": colors.toolbar, "separator": colors.separator,
+            "primary": colors.primary, "accent": colors.accent, "selection": colors.selection
+        ], background: palette.uiColor(\.terminal))
+    }
+
+    static func dismantleUIView(_ view: UIView, coordinator: ()) {
+        view.endEditing(true)
+    }
 }
 
 struct RemoteTerminalView: View {
@@ -201,7 +259,167 @@ struct RemoteTerminalView: View {
                 else { Button("Disconnect") { session.end() } }
                 Button("Back") { dismiss() }
             }.padding(.horizontal)
-            TerminalScreen(web: session.web)
+            TerminalScreen(session: session)
+        }
+    }
+}
+
+// Sessions are owned by the project workbench, independently of the currently
+// visible dock tab. The same WKWebView and SSH worker survive hide/show.
+@MainActor
+final class WorkbenchTerminals: ObservableObject {
+    @Published private(set) var sessions: [RemoteTerminal] = []
+    @Published var selection: UUID?
+    @Published private(set) var local = LocalCommandSession()
+    private var observations: [UUID: AnyCancellable] = [:]
+    private var project: String?
+    private var sequence = 0
+
+    var current: RemoteTerminal? { sessions.first { $0.id == selection } }
+    var connectedServer: Server? { current.flatMap { $0.connected ? $0.server : nil } }
+    var canOpen: Bool { sessions.filter { !$0.finished }.count < 4 }
+
+    func activate(_ project: String?) {
+        guard self.project != project else { return }
+        self.project = project
+        observations.removeAll()
+        sessions.forEach { $0.end("Project closed.") }
+        sessions.removeAll()
+        selection = nil
+        sequence = 0
+        local = LocalCommandSession()
+    }
+
+    func reconcile(_ servers: [Server]) {
+        for session in sessions where !servers.contains(session.server) {
+            session.end("Server profile changed or was removed.")
+        }
+    }
+
+    func open(_ server: Server, secret: String = "") {
+        guard project != nil, canOpen else { return }
+        while sessions.count >= 8, let index = sessions.firstIndex(where: { $0.finished }) {
+            observations.removeValue(forKey: sessions[index].id)
+            sessions.remove(at: index)
+        }
+        sequence += 1
+        let session = RemoteTerminal(server: server, secret: secret, number: sequence)
+        observations[session.id] = session.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        sessions.append(session)
+        selection = session.id
+    }
+}
+
+@MainActor
+struct TerminalDock: View {
+    let workspace: Workspace
+    let project: String
+    @ObservedObject var terminals: WorkbenchTerminals
+    let servers: [Server]
+    let manageServers: () -> Void
+    @Environment(\.workbenchPalette) private var palette
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Menu {
+                    Button("Local commands") { terminals.selection = nil }
+                    ForEach(terminals.sessions) { session in
+                        Button("\(session.server.label) #\(session.number) · \(session.state)") {
+                            terminals.selection = session.id
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(selectionTitle).font(.subheadline.weight(.medium)).lineLimit(1)
+                            if let session = terminals.current {
+                                Text(session.state)
+                                    .font(.caption2)
+                                    .foregroundStyle(session.connected ? palette.success : palette.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Terminal session")
+                .accessibilityValue(terminals.current.map { selectionTitle + ", " + $0.state } ?? selectionTitle)
+                Spacer(minLength: 0)
+                if let current = terminals.current {
+                    remoteActions(current)
+                }
+                Menu {
+                    if !servers.isEmpty {
+                        Section("Open SSH terminal") {
+                            ForEach(servers) { server in
+                                Button(server.label) { terminals.open(server) }
+                                    .disabled(!terminals.canOpen)
+                            }
+                        }
+                    }
+                    Button(action: manageServers) { Label("Manage Servers…", systemImage: "server.rack") }
+                } label: {
+                    Image(systemName: "plus").frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("New SSH terminal")
+            }
+            .background(palette.terminal)
+            Rectangle().fill(palette.separator).frame(height: 1)
+            if let session = terminals.current {
+                VStack(spacing: 0) {
+                    if session.finished {
+                        Text(session.state)
+                            .font(.caption)
+                            .foregroundStyle(palette.secondary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                    }
+                    TerminalScreen(session: session)
+                }
+                .id(session.id)
+            } else {
+                LocalConsoleContent(workspace: workspace, project: project, console: terminals.local)
+            }
+        }
+        .background(palette.terminal)
+        .foregroundStyle(palette.primary)
+        .tint(palette.accent)
+    }
+
+    private var selectionTitle: String {
+        guard let session = terminals.current else { return "Local commands" }
+        return "SSH · \(session.server.label) #\(session.number)"
+    }
+
+    @ViewBuilder
+    private func remoteActions(_ session: RemoteTerminal) -> some View {
+        if !session.finished {
+            Button { session.send("\u{3}") } label: {
+                Text("Ctrl+C")
+                    .font(.caption.monospaced())
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Send Control-C")
+            Button { session.end() } label: {
+                Image(systemName: "stop.circle").frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Disconnect SSH terminal")
+        } else if servers.contains(session.server) {
+            Button { terminals.open(session.server) } label: {
+                Image(systemName: "arrow.clockwise").frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Reconnect SSH terminal")
+            .disabled(!terminals.canOpen)
         }
     }
 }

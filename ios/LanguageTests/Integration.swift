@@ -182,7 +182,12 @@ struct GitFailure: LocalizedError {
         try completion.action()
         workspace.edit(path, text: workspace.text + "\nfn broken( {\n")
         analysis.edited(path)
-        try await until { !analysis.diagnostics.isEmpty }
+        try await until {
+            analysis.diagnosticItems?.contains { $0.severity == .error && $0.line != nil } == true
+        }
+        workspace.edit(path, text: workspace.text.replacingOccurrences(of: "\nfn broken( {\n", with: ""))
+        analysis.edited(path)
+        precondition(analysis.diagnosticItems == nil, "An edited buffer must invalidate the previous diagnostic count.")
         let disk = try String(contentsOfFile: root + "/src/main.rs", encoding: .utf8)
         precondition(disk == source)
         let otherDisk = try String(contentsOfFile: root + "/src/other.rs", encoding: .utf8)

@@ -52,13 +52,25 @@ struct AnalysisChoice: Identifiable {
     let action: @MainActor () throws -> Void
 }
 
+struct RustDiagnostic {
+    enum Severity: Int {
+        case error = 1, warning, information, hint
+    }
+
+    let line: Int?
+    let severity: Severity?
+    let message: String
+
+    var display: String { line.map { "Line \($0) · " + message } ?? message }
+}
+
 @MainActor
 final class RustAnalysis: ObservableObject {
     @Published private(set) var active = false
     @Published private(set) var ready = false
     @Published var message = ""
     @Published private(set) var toolchainHint: String?
-    @Published private(set) var diagnostics = [String]()
+    @Published private(set) var diagnosticItems: [RustDiagnostic]?
     @Published private(set) var choices = [AnalysisChoice]()
     @Published private(set) var suggestions = [AnalysisChoice]()
     @Published private(set) var path = [String]()
@@ -68,7 +80,7 @@ final class RustAnalysis: ObservableObject {
         let uri: String
         var snapshot = ""
         var version = 0
-        var diagnostics: [String] = []
+        var diagnostics: [RustDiagnostic]?
     }
     private struct Approval {
         let project: String
@@ -113,6 +125,8 @@ final class RustAnalysis: ObservableObject {
             && workspace?.project == approval.project
     }
 
+    var connectedServer: Server? { ready ? approval?.server : nil }
+
     func stop(_ reason: String = "") {
         generation = UUID()
         version += 1
@@ -127,7 +141,7 @@ final class RustAnalysis: ObservableObject {
         documents.removeAll()
         path = []
         pending = nil
-        diagnostics = []
+        diagnosticItems = nil
         choices = []
         suggestions = []
         message = reason
@@ -275,8 +289,8 @@ final class RustAnalysis: ObservableObject {
             try invalidateRequests()
             self.path = path
             if let doc = documents[path], workspace?.buffers[path]?.text.utf8.elementsEqual(doc.snapshot.utf8) == true {
-                diagnostics = doc.diagnostics
-            } else { diagnostics = [] }
+                diagnosticItems = doc.diagnostics
+            } else { diagnosticItems = nil }
             message = ready ? "Connected. Place the editor cursor on a Rust symbol." : "Starting rust-analyzer…"
         } catch { stop(error.localizedDescription) }
     }
@@ -319,8 +333,8 @@ final class RustAnalysis: ObservableObject {
         do {
             if pending != nil || !choices.isEmpty || !suggestions.isEmpty { try invalidateRequests() }
         } catch { stop(error.localizedDescription); return }
-        documents[changed]?.diagnostics = []
-        if changed == path && !diagnostics.isEmpty { diagnostics = [] }
+        documents[changed]?.diagnostics = nil
+        if changed == path && diagnosticItems != nil { diagnosticItems = nil }
         debounce?.cancel()
         debounce = Task {
             do { try await Task.sleep(nanoseconds: 250_000_000) } catch { return }
@@ -428,15 +442,17 @@ final class RustAnalysis: ObservableObject {
                 workspace?.buffers[[project] + parts]?.text.utf8.elementsEqual(doc.snapshot.utf8) == true
             {
                 let target = [project] + parts
-                let messages = (params["diagnostics"] as? [LSPObject] ?? []).prefix(100).compactMap { item -> String? in
+                guard let payload = params["diagnostics"] as? [LSPObject] else { return }
+                let messages = payload.prefix(100).compactMap { item -> RustDiagnostic? in
                     guard let value = item["message"] as? String else { return nil }
                     let start = (item["range"] as? LSPObject)?["start"] as? [String: Int]
-                    return
-                        "Line \((start?["line"].flatMap { (0..<Int.max).contains($0) ? $0 + 1 : nil }) ?? 0) · "
-                        + String(value.prefix(1000))
+                    let line = start?["line"].flatMap { (0..<Int.max).contains($0) ? $0 + 1 : nil }
+                    let severity = (item["severity"] as? Int).flatMap(RustDiagnostic.Severity.init(rawValue:))
+                    return RustDiagnostic(line: line, severity: severity, message: String(value.prefix(1000)))
                 }
+                guard payload.isEmpty || !messages.isEmpty else { return }
                 documents[target]?.diagnostics = messages
-                if target == path { diagnostics = messages }
+                if target == path { diagnosticItems = messages }
             } else if method == "window/logMessage" || method == "window/showMessage" {
                 if let type = params["type"] as? Int, type <= 2, let text = params["message"] as? String,
                     let hint = AnalyzerLaunch.toolchainHint(text) {
