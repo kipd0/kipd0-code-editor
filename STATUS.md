@@ -379,3 +379,13 @@ The owner reported **27/27 essential physical iPad checks PASS**, zero failed an
 **Outstanding coverage:** the basic isolation probe is not a controlled HTTPS endpoint/no-request verification; extended network isolation, full provider/external-folder matrix, physical iPhone, VoiceOver, ES modules and measured hardware performance remain unverified. Do not claim full release acceptance. The owner advances under the existing device-first checkpoint policy, with the extended tests and recurring simulator issue tracked for Build 10 unless a real safety/functionality regression is identified sooner.
 
 Build 08 is optional GitHub integration: private repository authentication, provider dashboard, Actions workflow dispatch/status/logs/artifacts, PR/issue/release browsing and permitted actions, as specified in AGENTS.md. Local use must remain account-free. Implement Build 08 only on its assigned branch, preserving all existing milestone branches, mandatory tests, and checkpoint/no-CI-wait rules.
+
+## Build 08 · GitHub integration
+
+### REST transport checkpoint
+
+Started on `milestone-8-github` at `4318e3b0d2e40beade861d1791a9c583531877c9`. The Build 07 independent IPA succeeded. Full CI passed the Linux job and failed in Test on iPad at the documented autosave-switch wait. At task start the main merge CI was still running. [Build 07 full CI](https://github.com/kipd0/kipd0-code-editor/actions/runs/47274976259) · [Build 07 IPA](https://github.com/kipd0/kipd0-code-editor/actions/runs/47274976216)
+
+Added the isolated GitHub REST client and host contract tests. It constructs HTTPS API requests at a fixed origin, uses ephemeral sessions, rejects automatic redirects, and sends signed download requests without the API token. Errors use status and selected headers with no response body. Repository listing and explicit owner/name lookup can use the same scoped token. Linux Swift 6.1.2 compiled with warnings as errors and passed the request, response decoding, redirect URL and redaction contract checks. The Cloud outbound GitHub connection returned an authenticated response even for a synthetic Authorization header (also reproduced with curl), so it cannot establish app token rejection against GitHub. Live token permissions and private workflow dispatch/download remain device acceptance tests.
+
+The client has no UI entry point at this checkpoint. Actions, collaboration, Keychain integration, device UI and final workflows follow.
