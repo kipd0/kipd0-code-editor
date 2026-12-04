@@ -71,8 +71,8 @@ final class Workspace: ObservableObject {
     private func rescheduleAutosaves() {
         for path in tabs where buffers[path]?.dirty == true { changed(path) }
     }
-    private func changed(_ path: [String]) {
-        analysis.edited(path)
+    private func changed(_ path: [String], suggest: Bool = false) {
+        analysis.edited(path, suggest:suggest)
         if let filename = path.last, PreviewKind(filename: filename) != nil || PreviewResource.mimeType(filename) != nil {
             previewChanges.send(path)
         }
@@ -137,7 +137,7 @@ final class Workspace: ObservableObject {
         buffer.large = large
         if let range { buffer.selection = range; remember(path, range) }
         buffers[path] = buffer
-        changed(path)
+        changed(path, suggest:true)
     }
     func select(_ path: [String], range: NSRange, native: Bool = false) {
         guard var buffer = buffers[path], buffer.selection != range else { return }

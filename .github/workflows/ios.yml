@@ -12,7 +12,7 @@ permissions:
 jobs:
   openssh:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - name: Test GitHub authorization, dispatch contracts and download isolation
@@ -36,6 +36,12 @@ jobs:
           export C_INCLUDE_PATH="$RUNNER_TEMP/sdk/include" LIBRARY_PATH="$RUNNER_TEMP/sdk/lib" LD_LIBRARY_PATH="$RUNNER_TEMP/sdk/lib"
           swiftc --version
           "$GITHUB_WORKSPACE/ios/SyncTests/test.sh"
+      - name: Test remote Rust language services with rust-analyzer over OpenSSH
+        run: |
+          set -euo pipefail
+          export C_INCLUDE_PATH="$RUNNER_TEMP/sdk/include" LIBRARY_PATH="$RUNNER_TEMP/sdk/lib" LD_LIBRARY_PATH="$RUNNER_TEMP/sdk/lib"
+          rustup component add rust-analyzer rust-src
+          ios/LanguageTests/test.sh
       - name: Test helper reconnection and package Linux x86_64 executable
         working-directory: server
         run: |

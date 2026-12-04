@@ -145,8 +145,9 @@ struct WorkbenchView: View {
             } else {
                 if model.analysis.active { model.analysis.stop("Analysis stopped while the app was inactive.") }
                 Task {
-                do { try await model.flushDrafts() } catch { model.error = error.localizedDescription }
-            } }
+                    do { try await model.flushDrafts() } catch { model.error = error.localizedDescription }
+                }
+            }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.folder]) { result in
             switch result {
@@ -559,6 +560,7 @@ struct WorkbenchView: View {
                          onEdit: { model.nativeEdit(path, text: $0, range: $1, length: $2) },
                          onSelect: { model.select(path, range: $0, native: true) },
                          size: size, filename: path.last ?? "", theme: theme, primary: primary, notify: { model.error = $0 }).id(path)
+            if primary { AnalysisBar(analysis: model.analysis) { rustTools = true } }
             if !completion.1.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {

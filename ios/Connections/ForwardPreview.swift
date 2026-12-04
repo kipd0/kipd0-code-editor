@@ -22,14 +22,18 @@ struct ForwardPreview: View {
                 TunnelPage(port: local)
             } else {
                 Text("Forward a web service listening on the SSH server’s loopback address.")
-                TextField("Remote port", text: $destination).keyboardType(.numberPad).disabled(session != nil)
+                TextField("Remote port", text: $destination).keyboardType(.numberPad).disabled(
+                    session != nil)
             }
             if !status.isEmpty { Text(status) }
-            if session != nil { Button("Stop forwarding", action: stop) }
-            else { Button("Start forwarded preview", action: start) }
+            if session != nil {
+                Button("Stop forwarding", action: stop)
+            } else {
+                Button("Start forwarded preview", action: start)
+            }
         }.padding().navigationTitle("Remote web preview")
-        .onDisappear(perform: stop)
-        .onChange(of: phase) { if $0 != .active { stop() } }
+            .onDisappear(perform: stop)
+            .onChange(of: phase) { if $0 != .active { stop() } }
     }
     private func stop() {
         session = nil
@@ -39,7 +43,10 @@ struct ForwardPreview: View {
         status = ""
     }
     private func start() {
-        guard let port = Int32(destination), (1...65535).contains(port) else { status = "Enter a port from 1 to 65535."; return }
+        guard let port = Int32(destination), (1...65535).contains(port) else {
+            status = "Enter a port from 1 to 65535."
+            return
+        }
         let id = UUID()
         session = id
         status = "Connecting…"
@@ -54,16 +61,20 @@ struct ForwardPreview: View {
             do {
                 try await SSHJob().run(server, secret: secret) { c in
                     let error = withExtendedLifetime(signal) {
-                        ws_forward(c, port, { ctx, port in
-                            Unmanaged<PortSignal>.fromOpaque(ctx!).takeUnretainedValue().ready(Int(port))
-                        }, Unmanaged.passUnretained(signal).toOpaque())
+                        ws_forward(
+                            c, port,
+                            { ctx, port in
+                                Unmanaged<PortSignal>.fromOpaque(ctx!).takeUnretainedValue().ready(Int(port))
+                            }, Unmanaged.passUnretained(signal).toOpaque())
                     }
                     if let error { throw GitFailure(String(cString: error)) }
                 }
             } catch {
                 guard session == id else { return }
                 stop()
-                status = error is HostChallenge ? "Verify the host key with Test Connection first." : error.localizedDescription
+                status =
+                    error is HostChallenge
+                    ? "Verify the host key with Test Connection first." : error.localizedDescription
             }
         }
     }
@@ -74,29 +85,43 @@ private struct TunnelPage: UIViewRepresentable {
     final class Delegate: NSObject, WKNavigationDelegate {
         let port: Int
         init(_ port: Int) { self.port = port }
-        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        func webView(
+            _ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+        ) {
             let url = action.request.url
-            decisionHandler(url?.scheme == "http" && url?.host == "127.0.0.1" && url?.port == port ? .allow : .cancel)
+            decisionHandler(
+                url?.scheme == "http" && url?.host == "127.0.0.1" && url?.port == port ? .allow : .cancel)
         }
     }
     func makeCoordinator() -> Delegate { Delegate(port) }
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         let view = WKWebView(frame: .zero, configuration: configuration)
+        view.allowsLinkPreview = false
         view.navigationDelegate = context.coordinator
         // Block external subresources before the first navigation. This web view has no app bridge.
-        let rules = #"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}},{"trigger":{"url-filter":"^http://127\\.0\\.0\\.1:\#(port)/"},"action":{"type":"ignore-previous-rules"}}]"#
+        let rules =
+            #"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}},{"trigger":{"url-filter":"^http://127\\.0\\.0\\.1:\#(port)/"},"action":{"type":"ignore-previous-rules"}}]"#
         guard let store = WKContentRuleListStore.default() else { return view }
-        store.compileContentRuleList(forIdentifier: "kipd0-forward-preview", encodedContentRuleList: rules) { [weak view] list, _ in
-            guard let view else { return }
-            guard let list else { view.loadHTMLString("Preview isolation rules unavailable.", baseURL: nil); return }
+        store.compileContentRuleList(
+            forIdentifier: "kipd0-forward-preview", encodedContentRuleList: rules
+        ) { [weak view] list, _ in
+            guard let view, view.navigationDelegate != nil else { return }
+            guard let list else {
+                view.loadHTMLString("Preview isolation rules unavailable.", baseURL: nil)
+                return
+            }
             view.configuration.userContentController.add(list)
             view.load(URLRequest(url: URL(string: "http://127.0.0.1:\(port)/")!))
         }
         return view
     }
     func updateUIView(_ view: WKWebView, context: Context) {}
-    static func dismantleUIView(_ view: WKWebView, coordinator: Delegate) { view.stopLoading() }
+    static func dismantleUIView(_ view: WKWebView, coordinator: Delegate) {
+        view.navigationDelegate = nil
+        view.stopLoading()
+    }
 }

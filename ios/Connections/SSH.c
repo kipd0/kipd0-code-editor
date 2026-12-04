@@ -2,6 +2,7 @@
 #include <libssh2.h>
 #include "SFTPPrivate.h"
 #include <netdb.h>
+#include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <pthread.h>
@@ -323,7 +324,7 @@ done:
 // A single authenticated worker owns the listener and all direct-tcpip channels.
 // Limit concurrent browser connections and buffer only one downstream chunk each.
 typedef struct {
-    int fd, input_eof;
+    int fd, input_eof, output_eof;
     LIBSSH2_CHANNEL *channel;
     char data[16384];
     size_t offset, length;
@@ -350,12 +351,20 @@ static int forward_step(WSClient *c, ForwardPeer *p) {
             }
         } else if(errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) return -1;
     }
+    if(p->output_eof) return p->input_eof ? -1 : 0;
     if(!p->length) {
         libssh2_session_set_blocking(c->session, 0);
         ssize_t n = libssh2_channel_read(p->channel, p->data, sizeof(p->data));
         libssh2_session_set_blocking(c->session, 1);
         if(n == LIBSSH2_ERROR_EAGAIN) return 0;
-        if(n <= 0) return -1;
+        if(n < 0) return -1;
+        if(n == 0) {
+            if(libssh2_channel_eof(p->channel)) {
+                p->output_eof = 1;
+                shutdown(p->fd, SHUT_WR);
+            }
+            return p->output_eof && p->input_eof ? -1 : 0;
+        }
         p->length = (size_t)n;
         p->offset = 0;
     }
@@ -376,6 +385,7 @@ const char *ws_forward(WSClient *c, int port, WSPortReady ready, void *ctx) {
     ForwardPeer peers[slots] = {0};
     if(bind(listener, (struct sockaddr *)&local, size) || listen(listener, slots) ||
        getsockname(listener, (struct sockaddr *)&local, &size) || fcntl(listener, F_SETFL, O_NONBLOCK)) goto done;
+    libssh2_keepalive_config(c->session, 0, 5);
     ready(ctx, ntohs(local.sin_port));
     error = "Preview SSH session disconnected.";
     for(;;) {
@@ -400,6 +410,7 @@ const char *ws_forward(WSClient *c, int port, WSPortReady ready, void *ctx) {
             ssize_t peek = recv(c->fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
             if(peek == 0 || (peek < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)) break;
         }
+        if(libssh2_keepalive_send(c->session, NULL)) break;
         if(fds[0].revents & POLLIN) {
             int fd = accept(listener, NULL, NULL);
             if(fd >= 0) {

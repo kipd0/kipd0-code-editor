@@ -18,7 +18,8 @@ pin = base64.b64encode(hashlib.sha256(blob).digest()).decode()
 crate = folder/"Rust 'project"
 (crate/"src").mkdir(parents=True)
 (crate/"Cargo.toml").write_text('[package]\nname="test_crate"\nversion="0.1.0"\nedition="2021"\n')
-(crate/"src/main.rs").write_text("fn square(x: i32) -> i32 { x*x }\nfn main() { let _ = square(2); }\n")
+(crate/"src/other.rs").write_text("pub fn other() -> i32 { super::square(3) }\n")
+(crate/"src/main.rs").write_text("mod other;\nfn square(x: i32) -> i32 { x*x }\nfn main() { let _ = square(2) + other::other(); }\n")
 with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]

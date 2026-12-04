@@ -214,6 +214,8 @@ private struct ServerDetail: View {
     @State private var filename = ""
     @State private var pending: PendingUpload?
     @State private var sessions: [RemoteTerminal] = []
+    @State private var configuringAnalysis = false
+    @State private var forwarding = false
     @State private var building = false
     @State private var syncing = false
     @State private var presented: RemoteTerminal?
@@ -233,11 +235,9 @@ private struct ServerDetail: View {
                 Button("Batch Sync…") { syncing = true }.disabled(job != nil)
             }
             if server.shell != "PowerShell" {
-                NavigationLink("Remote Rust analysis") {
-                    AnalysisSetup(server: server, secret: secret, workspace: workspace, analysis: workspace.analysis, showEditor: showEditor)
-                }
+                Button("Remote Rust analysis") { configuringAnalysis = true }
             }
-            NavigationLink("Remote web preview") { ForwardPreview(server: server, secret: secret) }
+            Button("Remote web preview") { forwarding = true }
             Section("Remote terminal") {
                 Button("New SSH Terminal") {
                     openTerminal()
@@ -253,6 +253,18 @@ private struct ServerDetail: View {
             }
             files.disabled(job != nil)
         }.navigationTitle(server.label)
+        .sheet(isPresented: $configuringAnalysis) {
+            NavigationStack {
+                AnalysisSetup(server: server, secret: secret, workspace: workspace, analysis: workspace.analysis, showEditor: showEditor)
+                    .toolbar { Button("Done") { configuringAnalysis = false } }
+            }
+        }
+        .sheet(isPresented: $forwarding) {
+            NavigationStack {
+                ForwardPreview(server: server, secret: secret)
+                    .toolbar { Button("Done") { forwarding = false } }
+            }
+        }
         .sheet(isPresented: $building) {
             SyncPanel(workspace: workspace, project: project, server: server, secret: $secret, builds: true, showEditor: showEditor)
         }

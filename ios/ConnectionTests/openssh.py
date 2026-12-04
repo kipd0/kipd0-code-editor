@@ -30,11 +30,13 @@ ENTRY = c.CFUNCTYPE(I, P, S, I)
 
 
 @contextlib.contextmanager
-def slow_link(port):
+def slow_link(port, connections=None):
     """Pace real encrypted client traffic to 96 KiB/s on a separate loopback port."""
     class Forward(socketserver.BaseRequestHandler):
         def handle(self):
             with socket.create_connection(('127.0.0.1', port), timeout=10) as target:
+                if connections is not None:
+                    connections.append(self.request)
                 for stream in (self.request, target):
                     stream.settimeout(10)
                 while True:
@@ -171,12 +173,12 @@ Subsystem sftp internal-sftp
                 time.sleep(.05)
 
         @contextlib.contextmanager
-        def session():
+        def session(ssh_port=port):
             client = new()
             assert client
             try:
                 got = c.create_string_buffer(32)
-                assert connect(client, b'127.0.0.1', port, got) is None
+                assert connect(client, b'127.0.0.1', ssh_port, got) is None
                 assert got.raw == fingerprint
                 yield client
             finally:
@@ -211,12 +213,42 @@ Subsystem sftp internal-sftp
                         remote.sendall(b'HTTP/1.0 200 OK\r\n\r\npreview')
                     with browser.makefile('rb') as reply:
                         assert reply.read().endswith(b'preview')
+                # Hold one stream open while a second HTTP asset connects.
+                with socket.create_connection(('127.0.0.1', ports[0]), 5) as first, web.accept()[0] as a:
+                    with socket.create_connection(('127.0.0.1', ports[0]), 5) as second, web.accept()[0] as b:
+                        a.settimeout(5)
+                        b.settimeout(5)
+                        a.shutdown(socket.SHUT_WR)
+                        assert first.recv(1) == b''
+                        first.sendall(b'after EOF')
+                        first.shutdown(socket.SHUT_WR)
+                        assert a.makefile('rb').read() == b'after EOF'
+                        second.sendall(b'asset')
+                        assert b.recv(5) == b'asset'
             finally:
                 cancel(client)
                 worker.join(5)
             assert not worker.is_alive()
             assert socket.socket().connect_ex(('127.0.0.1', ports[0])) != 0
             print('PASS direct-tcpip HTTP response and listener cancellation')
+        # Sever the encrypted TCP connection while the preview is idle.
+        connections = []
+        with slow_link(port, connections) as relay, session(relay) as client:
+            assert auth(client, fingerprint, USER, key, 1) is None
+            opened.clear()
+            worker = threading.Thread(target=forward, args=(client, 3000, ready, None))
+            worker.start()
+            try:
+                assert opened.wait(5)
+                connections[0].shutdown(socket.SHUT_RDWR)
+                worker.join(10)
+                assert not worker.is_alive()
+                with socket.socket() as probe:
+                    assert probe.connect_ex(('127.0.0.1', ports[-1])) != 0
+            finally:
+                cancel(client)
+                worker.join(5)
+            print('PASS idle preview listener closes after SSH connection loss')
         with session() as client:
             assert auth(client, bytes(32), USER, key, 1)
             assert auth(client, fingerprint, USER, b'invalid', 1)
