@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 @MainActor
 final class Workspace: ObservableObject {
@@ -35,6 +36,7 @@ final class Workspace: ObservableObject {
     // Programmatic edits (find/replace and completion) advance the revision so
     // the native editor can distinguish them from its own delegate callbacks.
     @Published var externalNames: [String: String] = [:]
+    let previewChanges = PassthroughSubject<[String], Never>()
     private var journals: [[String]: Task<Void, Never>] = [:]
     private var autosaves: [[String]: Task<Void, Never>] = [:]
     private var writes: [[String]: Task<Void, Error>] = [:]
@@ -65,6 +67,7 @@ final class Workspace: ObservableObject {
         for path in tabs where buffers[path]?.dirty == true { changed(path) }
     }
     private func changed(_ path: [String]) {
+        previewChanges.send(path)
         scheduleJournal(path)
         autosaves[path]?.cancel()
         guard autosaveEnabled else { autosaves[path] = nil; return }
@@ -165,6 +168,7 @@ final class Workspace: ObservableObject {
         try await disk.discardDraft(path)
         objectWillChange.send()
         buffers[path] = Buffer(text: value, baseline: value, revision: (buffers[path]?.revision ?? 0) + 1)
+        previewChanges.send(path)
     }
     func history(_ path: [String]) async throws -> [URL] { try await disk.history(path) }
 
@@ -182,6 +186,7 @@ final class Workspace: ObservableObject {
             refreshed.selection = NSRange(location: min(latest.selection.location, saved.utf16.count), length: 0)
             objectWillChange.send()
             buffers[path] = refreshed
+            previewChanges.send(path)
         }
     }
 
@@ -222,6 +227,19 @@ final class Workspace: ObservableObject {
     func uploadEntries(_ path: [String]) async throws -> [Entry] {
         guard let project, path.first == project else { throw DiskError.name }
         return try await disk.entries(path)
+    }
+
+    func previewBytes(_ path: [String]) async throws -> Data {
+        guard path.first == project else { throw PreviewError.path }
+        let data = try await disk.previewBytes(path)
+        guard !Task.isCancelled, path.first == project else { throw CancellationError() }
+        return data
+    }
+
+    func previewBuffers(project: String?) -> [[String]: String] {
+        guard project != nil, project == self.project else { return [:] }
+        return buffers.filter { $0.value.dirty && $0.key.last.flatMap(PreviewResource.mimeType) != nil }
+            .mapValues(\.text)
     }
 
     func uploadBytes(_ path: [String]) async throws -> Data {
@@ -360,7 +378,7 @@ final class Workspace: ObservableObject {
             try await open(name)
         } else {
             tree[parent] = try await disk.entries(parent)
-            if !folder { try await load(path) }
+            if !folder { try await load(path); previewChanges.send(path) }
         }
     }
 
@@ -382,6 +400,9 @@ final class Workspace: ObservableObject {
         if parent.isEmpty {
             if let newName, let index = recent.firstIndex(of: path[0]) { recent[index] = newName }
             try await refreshProjects()
-        } else { tree[parent] = try await disk.entries(parent) }
+        } else {
+            tree[parent] = try await disk.entries(parent)
+            previewChanges.send(path)
+        }
     }
 }

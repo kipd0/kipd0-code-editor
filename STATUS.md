@@ -34,7 +34,7 @@ Open `ios/Workbench.xcodeproj` in Xcode 16 or later, select the shared Workbench
 
 ```sh
 cd ios
-xcrun swiftc Workbench/FileSystem/ProjectDisk.swift StorageTests.swift -o /tmp/kipd0-storage-tests
+xcrun swiftc Workbench/FileSystem/ProjectDisk.swift Preview/PreviewResource.swift StorageTests.swift -o /tmp/kipd0-storage-tests
 /tmp/kipd0-storage-tests
 xcodebuild test -project Workbench.xcodeproj -scheme Workbench -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -parallel-testing-enabled NO
 xcodebuild archive -project Workbench.xcodeproj -scheme Workbench -destination generic/platform=iOS -archivePath Build01 CODE_SIGNING_ALLOWED=NO
@@ -344,3 +344,12 @@ The latest commit also implements owner-requested scoped Reset Sync History in B
 Branch `milestone-7-preview` started at `b29d6ac6ea35b095cfd8c85fd154e6f455618f20`. At inspection, the latest Build 06 independent IPA had succeeded and the preceding full CI had failed at the documented simulator persistence test. The latest Build 06 Linux SSH/sync/build job had passed and its macOS job and main merge CI were still in progress. [Build 06 IPA](https://github.com/kipd0/kipd0-code-editor/actions/runs/47271779193) · [Prior CI](https://github.com/kipd0/kipd0-code-editor/actions/runs/47259845573) · [Merge CI](https://github.com/kipd0/kipd0-code-editor/actions/runs/47272824750)
 
 Implemented the read-only preview URL resolver, allowed web asset formats, size limits, project-relative descriptor reads and offline document policy. Linux Swift 6.1.2 passed `swiftc ios/Preview/PreviewResource.swift ios/PreviewTests/Resources.swift -o /tmp/kipd0-preview-tests && /tmp/kipd0-preview-tests`. The suite covers URL encoding, denied paths and origins, symlinks, hard links, directories, size and HTML encoding. Full CI gains this same test without changing the existing suites. This checkpoint has no app entry point. WebKit integration, console, layouts, native formats and the physical iPad checklist follow.
+
+
+### Web preview checkpoint
+
+HTML files now open in a dedicated, nonpersistent WebKit view. Project-relative HTML, CSS, classic JavaScript, images and fonts load through a read-only custom scheme. Edited HTML and open dependency buffers refresh after 450 ms without changing save, journal or sync behavior. The preview stays pinned while switching editor tabs. Split and fullscreen are available at regular workspace widths, with fullscreen at compact widths. The JavaScript console shows five log levels, uncaught errors, unhandled rejections and failed resource loads, with bounded output and a Clear action.
+
+The view waits for offline content rules before loading. The document policy restricts asset loading and disallows connection APIs, forms, frames and other active embeds. External navigation and new windows are denied. The sole preview message handler accepts bounded console text and provides no commands, credential access or file operations.
+
+Linux Swift resource tests, Node console checks, Swift source parsing, property-list lint and `git diff --check` passed. Node exercises formatting, all log levels, error/rejection reporting, message bounds, throttling and default viewport insertion using a mock message handler. Native WebKit, layouts and isolation still require Apple verification. Markdown, JSON, image and PDF app views and the device instructions follow.

@@ -228,6 +228,19 @@ actor ProjectDisk {
         return bytes
     }
 
+    func previewBytes(_ path: [String]) throws -> Data {
+        guard path.count > 1 else { throw PreviewError.path }
+        let projectRoot = try checked([path[0]])
+        var error: NSError?
+        var result: Result<Data, Error>?
+        NSFileCoordinator().coordinate(readingItemAt: try checked(path), options: [], error: &error) { _ in
+            result = Result { try PreviewResource.read(root: projectRoot, path: Array(path.dropFirst())) }
+        }
+        if let error { throw error }
+        guard let result else { throw PreviewError.read }
+        return try result.get()
+    }
+
     func transferBytes(_ path: [String], limit: Int) throws -> Data {
         guard path.count > 1 else { throw DiskError.upload }
         var error: NSError?

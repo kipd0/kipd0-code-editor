@@ -73,7 +73,7 @@ On Linux, set the include and library paths to the pinned, patched libssh2 build
 ```sh
 scripts/prepare-git.sh macosx iphonesimulator iphoneos
 scripts/prepare-ssh.sh iphoneos iphonesimulator
-xcrun swiftc Workbench/FileSystem/ProjectDisk.swift StorageTests.swift -o /tmp/kipd0-storage-tests
+xcrun swiftc Workbench/FileSystem/ProjectDisk.swift Preview/PreviewResource.swift StorageTests.swift -o /tmp/kipd0-storage-tests
 /tmp/kipd0-storage-tests
 xcodebuild test -project Workbench.xcodeproj -scheme Workbench -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -parallel-testing-enabled NO
 xcodebuild archive -project Workbench.xcodeproj -scheme Workbench -destination generic/platform=iOS -archivePath Build05.xcarchive CODE_SIGNING_ALLOWED=NO

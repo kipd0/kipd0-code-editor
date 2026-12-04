@@ -32,6 +32,8 @@ struct WorkbenchView: View {
     @State private var settings = false
     @AppStorage("explorerWidth") private var explorerWidth = 260.0
     @GestureState private var resizing: CGFloat = 0
+    @State private var previewPath: [String]?
+    @State private var previewFullscreen = false
     @State private var sidebar = true
     @State private var compactExplorer = true
     @State private var naming: Naming?
@@ -68,6 +70,16 @@ struct WorkbenchView: View {
         leaving([path]) { try await model.closeTab(path) }
     }
 
+    private func openPreview(_ path: [String]) {
+        previewPath = path
+        compactExplorer = false
+        if width == .compact || previewFullscreen { dismissKeyboard() }
+    }
+
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack {
@@ -101,28 +113,15 @@ struct WorkbenchView: View {
             }.padding().background(.bar)
             Divider()
             if let project = model.project {
-                HStack(spacing: 0) {
-                    if width == .compact {
-                        if compactExplorer { explorer(project) } else { editor }
-                    } else {
-                        if sidebar {
-                            explorer(project).frame(width: min(380, max(180, explorerWidth + resizing)))
-                            Divider().frame(width: 10).contentShape(Rectangle())
-                                .gesture(DragGesture(coordinateSpace: .global)
-                                    .updating($resizing) { value, state, _ in state = value.translation.width }
-                                    .onEnded { explorerWidth = min(380, max(180, explorerWidth + $0.translation.width)) })
-                                .accessibilityLabel("Explorer width")
-                                .accessibilityAdjustableAction { direction in
-                                    explorerWidth = min(380, max(180, explorerWidth + (direction == .increment ? 20 : -20)))
-                                }
-                        }
-                        editor
-                    }
-                }
+                projectWorkbench(project)
             } else { library }
         }
         .disabled(model.busy)
         .task { model.run { try await model.start() } }
+        .onChange(of: model.project) { _ in
+            previewPath = nil
+            previewFullscreen = false
+        }
         .onChange(of: phase) { phase in
             if phase == .active {
                 if model.project != nil { model.run { try await model.refreshOpenFiles() } }
@@ -183,6 +182,51 @@ struct WorkbenchView: View {
         .alert("Workspace error", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button("OK") {}
         } message: { Text(model.error ?? "") }
+    }
+
+    private func projectWorkbench(_ project: String) -> some View {
+        GeometryReader { geometry in
+            let path = previewPath.flatMap { $0.first == project ? $0 : nil }
+            let canSplit = width != .compact && geometry.size.width >= 650
+            let full = path != nil && (previewFullscreen || !canSplit)
+            let previewWidth = full ? geometry.size.width : geometry.size.width * 0.46
+            HStack(spacing: 0) {
+                if width == .compact {
+                    if compactExplorer { explorer(project) } else { editor }
+                } else {
+                    if sidebar && (path == nil || geometry.size.width >= 1000) {
+                        explorer(project).frame(width: min(380, max(180, explorerWidth + resizing)))
+                        Divider().frame(width: 10).contentShape(Rectangle())
+                            .gesture(DragGesture(coordinateSpace: .global)
+                                .updating($resizing) { value, state, _ in state = value.translation.width }
+                                .onEnded { explorerWidth = min(380, max(180, explorerWidth + $0.translation.width)) })
+                            .accessibilityLabel("Explorer width")
+                            .accessibilityAdjustableAction { direction in
+                                explorerWidth = min(380, max(180, explorerWidth + (direction == .increment ? 20 : -20)))
+                            }
+                    }
+                    editor
+                }
+            }
+            .padding(.trailing, path == nil || full ? 0 : previewWidth)
+            .accessibilityHidden(full)
+            .overlay(alignment: .trailing) {
+                if let path {
+                    PreviewPane(workspace: model, path: path, splitAvailable: canSplit, fullscreen: full) {
+                        previewFullscreen.toggle()
+                        if previewFullscreen { dismissKeyboard() }
+                    } close: {
+                        previewPath = nil
+                        previewFullscreen = false
+                    }
+                    .id(path)
+                    .frame(width: previewWidth)
+                    .overlay(alignment: .leading) {
+                        if !full { Rectangle().fill(Color(uiColor: .separator)).frame(width: 1) }
+                    }
+                }
+            }
+        }
     }
 
     private func resolveLeave(_ request: LeaveRequest, discard: Bool) {
@@ -516,6 +560,11 @@ struct WorkbenchView: View {
                 HStack {
                     Text(file.dropFirst().joined(separator: " / ")).font(.subheadline.monospaced()).lineLimit(1).truncationMode(.middle)
                     Spacer()
+                    if let filename = file.last, PreviewKind(filename: filename) == .web {
+                        Button { openPreview(file) } label: {
+                            Image(systemName: "eye").frame(minWidth: 32, minHeight: 44)
+                        }.accessibilityLabel("Open Preview")
+                    }
                     Button("Save") { model.run { try await model.save() } }.keyboardShortcut("s")
                     Menu {
                         Button("Find / Replace") { beginSearch("Find in File") }.keyboardShortcut("f")

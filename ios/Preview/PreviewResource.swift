@@ -123,6 +123,19 @@ enum PreviewResource {
     default-src 'none'; script-src kipd-preview: 'unsafe-inline' 'unsafe-eval';     style-src kipd-preview: 'unsafe-inline'; img-src kipd-preview: data: blob:;     font-src kipd-preview: data:; base-uri 'none'; form-action 'none'
     """
 
+    static func webData(_ saved: Data?, text: String?, mime: String) async throws -> Data {
+        let data: Data
+        if let text {
+            guard text.utf8.count <= limit else { throw PreviewError.size }
+            data = Data(text.utf8)
+        } else if let saved {
+            data = saved
+        } else {
+            throw PreviewError.read
+        }
+        return mime == "text/html" ? try html(data) : data
+    }
+
     static func html(_ data: Data) throws -> Data {
         guard var source = String(data: data, encoding: .utf8) else { throw PreviewError.encoding }
         if source.hasPrefix("\u{FEFF}") { source.removeFirst() }

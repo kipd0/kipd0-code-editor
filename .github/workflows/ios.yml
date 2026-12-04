@@ -13,6 +13,8 @@ jobs:
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
+      - name: Test the preview console
+        run: node ios/PreviewTests/console.cjs
       - name: Test pinned SSH transport and batch synchronization against disposable OpenSSH
         run: |
           set -euo pipefail
@@ -47,7 +49,7 @@ jobs:
           GitTests/test.sh "$RUNNER_TEMP/git-tests"
       - name: Test file storage
         run: |
-          xcrun swiftc Workbench/FileSystem/ProjectDisk.swift StorageTests.swift -o "$RUNNER_TEMP/storage-tests"
+          xcrun swiftc Workbench/FileSystem/ProjectDisk.swift Preview/PreviewResource.swift StorageTests.swift -o "$RUNNER_TEMP/storage-tests"
           "$RUNNER_TEMP/storage-tests"
       - name: Test preview resource isolation
         run: |
