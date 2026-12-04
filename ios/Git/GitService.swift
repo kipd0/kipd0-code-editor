@@ -26,6 +26,40 @@ private let appendLine: WGRow = { context, text, origin in
     return 0
 }
 
+struct GitCommit: Identifiable {
+    let id: String
+    let author: String
+    let date: Date
+    let message: String
+
+    var subject: String {
+        message.split(whereSeparator: \.isNewline).first.map(String.init) ?? "No commit message"
+    }
+}
+
+struct GitHistoryPage {
+    var commits: [GitCommit] = []
+    var more = false
+}
+
+private final class HistoryRows { var commits: [GitCommit] = [] }
+
+private func boundedGitText(_ bytes: UnsafePointer<CChar>?, limit: Int) -> String {
+    guard let bytes else { return "" }
+    let length = strnlen(bytes, limit + 1)
+    let buffer = UnsafeRawBufferPointer(start: bytes, count: min(length, limit))
+    return String(decoding: buffer, as: UTF8.self) + (length > limit ? "…" : "")
+}
+
+private let collectCommit: WGCommitRow = { context, oid, author, time, message in
+    guard !Task.isCancelled, let context, let oid else { return 1 }
+    let rows = Unmanaged<HistoryRows>.fromOpaque(context).takeUnretainedValue()
+    rows.commits.append(GitCommit(id: String(cString: oid), author: boundedGitText(author, limit: Int(WG_HISTORY_AUTHOR)),
+                                 date: Date(timeIntervalSince1970: TimeInterval(time)),
+                                 message: boundedGitText(message, limit: Int(WG_HISTORY_MESSAGE))))
+    return 0
+}
+
 struct GitSnapshot {
     var initialized = false
     var changes: [GitEntry] = []
@@ -108,19 +142,26 @@ actor GitService {
     static let shared = GitService()
     private init() { wg_start() }
 
-    private func coordinated<T>(_ url: URL, _ body: (URL) throws -> T) throws -> T {
+    private func coordinated<T>(_ url: URL, reading: Bool = false, _ body: (URL) throws -> T) throws -> T {
         var failure: NSError?
         var result: Result<T, Error>?
-        NSFileCoordinator().coordinate(writingItemAt: url, options: .forMerging, error: &failure) { root in
-            result = Result { try body(root) }
+        let coordinator = NSFileCoordinator()
+        if reading {
+            coordinator.coordinate(readingItemAt: url, options: [], error: &failure) { root in
+                result = Result { try body(root) }
+            }
+        } else {
+            coordinator.coordinate(writingItemAt: url, options: .forMerging, error: &failure) { root in
+                result = Result { try body(root) }
+            }
         }
         if let failure { throw failure }
         guard let result else { throw GitFailure("Project unavailable.") }
         return try result.get()
     }
 
-    private func repository<T>(_ url: URL, _ action: (OpaquePointer) throws -> T) throws -> T {
-        try coordinated(url) { root in
+    private func repository<T>(_ url: URL, reading: Bool = false, _ action: (OpaquePointer) throws -> T) throws -> T {
+        try coordinated(url, reading: reading) { root in
             var repo: OpaquePointer?
             try checkGit(wg_open(&repo, root.path))
             guard let repo else { throw GitFailure("Cannot open repository.") }
@@ -157,6 +198,24 @@ actor GitService {
             let patch = Patch()
             try checkGit(wg_diff(repo, path, staged ? 1 : 0, appendLine, Unmanaged.passUnretained(patch).toOpaque()))
             return patch.text
+        }
+    }
+
+    func history(_ url: URL, branch: String, tip: String, offset: Int) throws -> GitHistoryPage {
+        try Task.checkCancellation()
+        return try repository(url, reading: true) { repo in
+            let rows = HistoryRows()
+            var more: Int32 = 0
+            let rc = branch.withCString { name in
+                tip.withCString { anchor in
+                    wg_history(repo, branch.isEmpty ? nil : name, tip.isEmpty ? nil : anchor, offset,
+                               min(Int(WG_HISTORY_PAGE), Int(WG_HISTORY_LIMIT) - offset), collectCommit,
+                               Unmanaged.passUnretained(rows).toOpaque(), &more)
+                }
+            }
+            try Task.checkCancellation()
+            try checkGit(rc)
+            return GitHistoryPage(commits: rows.commits, more: more != 0)
         }
     }
 

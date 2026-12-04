@@ -34,6 +34,9 @@ struct GitPanel: View {
                 if let project = selection.project {
                     if let snapshot {
                         if snapshot.initialized {
+                            NavigationLink("Commit History") {
+                                GitHistoryView(workspace: workspace, project: project, branches: snapshot.branches)
+                            }
                             changes(snapshot)
                             branches(snapshot)
                             remote(snapshot)
@@ -200,5 +203,101 @@ struct GitPanel: View {
             do { try await action() }
             catch { notice = error.localizedDescription }
         }
+    }
+}
+
+private struct GitHistoryView: View {
+    let workspace: Workspace
+    let project: String
+    let branches: [GitEntry]
+
+    private struct Request: Equatable {
+        var id = UUID()
+        var branch = ""
+        var offset = 0
+        var tip = ""
+    }
+
+    @State private var request = Request()
+    @State private var commits: [GitCommit] = []
+    @State private var more = false
+    @State private var loading = true
+    @State private var failure: String?
+
+    var body: some View {
+        let current = request
+        List {
+            Picker("Branch", selection: Binding(get: { request.branch }, set: { reload($0) })) {
+                Text("Current HEAD").tag("")
+                ForEach(branches) { Text(verbatim: $0.path).tag($0.path) }
+            }
+            ForEach(commits) { commit in
+                NavigationLink {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(verbatim: commit.id).font(.caption.monospaced())
+                            Text(verbatim: commit.author)
+                            Text(commit.date.formatted(date: .abbreviated, time: .shortened))
+                            Divider()
+                            Text(verbatim: commit.message.isEmpty ? "No commit message" : commit.message)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled).padding()
+                    }
+                    .navigationTitle("Commit").navigationBarTitleDisplayMode(.inline)
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: commit.subject).font(.headline).lineLimit(2)
+                        Text(verbatim: "\(commit.id.prefix(12)) · \(commit.author)").lineLimit(1)
+                        Text(commit.date.formatted(date: .abbreviated, time: .shortened))
+                    }
+                    .foregroundStyle(.primary)
+                }
+            }
+            if loading {
+                ProgressView("Reading local commits…")
+            } else if let failure {
+                Text(failure).foregroundStyle(.secondary)
+                Button("Retry") { load(request.branch, offset: request.offset, tip: request.tip) }
+            } else if commits.isEmpty {
+                Text("No commits yet.").foregroundStyle(.secondary)
+            } else if more {
+                if commits.count < Int(WG_HISTORY_LIMIT), let tip = commits.first?.id {
+                    Button("Load More Commits") { load(request.branch, offset: commits.count, tip: tip) }
+                } else {
+                    Text("Showing the first \(Int(WG_HISTORY_LIMIT)) commits.").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle("Commit History").navigationBarTitleDisplayMode(.inline)
+        .toolbar { Button("Refresh") { reload(request.branch) }.disabled(loading) }
+        .task(id: current) { await read(current) }
+    }
+
+    private func reload(_ branch: String) {
+        commits = []
+        more = false
+        load(branch, offset: 0, tip: "")
+    }
+
+    private func load(_ branch: String, offset: Int, tip: String) {
+        failure = nil
+        loading = true
+        request = Request(branch: branch, offset: offset, tip: tip)
+    }
+
+    @MainActor private func read(_ current: Request) async {
+        guard loading, request == current else { return }
+        do {
+            let root = try await workspace.gitProjectURL(project)
+            let page = try await GitService.shared.history(root, branch: current.branch, tip: current.tip, offset: current.offset)
+            guard !Task.isCancelled, request == current else { return }
+            commits.append(contentsOf: page.commits)
+            more = page.more
+        } catch {
+            guard !Task.isCancelled, request == current else { return }
+            failure = error.localizedDescription
+        }
+        loading = false
     }
 }

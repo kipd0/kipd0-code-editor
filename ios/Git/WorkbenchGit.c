@@ -90,6 +90,57 @@ int wg_branches(git_repository *repo, WGRow row, void *ctx) {
     return rc == GIT_ITEROVER ? 0 : rc;
 }
 
+int wg_history(git_repository *repo, const char *branch, const char *tip, size_t offset,
+               size_t limit, WGCommitRow row, void *ctx, int *more) {
+    if (!limit || limit > WG_HISTORY_PAGE || offset >= WG_HISTORY_LIMIT ||
+        limit > WG_HISTORY_LIMIT - offset || (offset && !tip))
+        return fail("Invalid history page.");
+
+    git_reference *ref = NULL;
+    git_revwalk *walk = NULL;
+    git_commit *commit = NULL;
+    git_oid start, next;
+    int rc = 0;
+    *more = 0;
+    if (tip) {
+        TRY(git_oid_fromstr(&start, tip));
+    } else {
+        if (branch) {
+            TRY(git_branch_lookup(&ref, repo, branch, GIT_BRANCH_LOCAL));
+        } else {
+            rc = git_repository_head(&ref, repo);
+            if (rc == GIT_EUNBORNBRANCH) return 0;
+            if (rc < 0) goto done;
+        }
+        const git_oid *target = git_reference_target(ref);
+        if (!target) { rc = fail("Cannot resolve the history reference."); goto done; }
+        start = *target;
+    }
+    TRY(git_revwalk_new(&walk, repo));
+    // Time order walks lazily. Topological sorting would traverse the whole graph first.
+    TRY(git_revwalk_sorting(walk, GIT_SORT_TIME));
+    TRY(git_revwalk_push(walk, &start));
+    for (size_t i = 0; (rc = git_revwalk_next(&next, walk)) == 0; ++i) {
+        if (i >= offset + limit) { *more = 1; break; }
+        if (i < offset) continue;
+        TRY(git_commit_lookup(&commit, repo, &next));
+        const git_signature *author = git_commit_author(commit);
+        char oid[GIT_OID_HEXSZ + 1];
+        git_oid_tostr(oid, sizeof(oid), &next);
+        if (row(ctx, oid, author->name, author->when.time, git_commit_message(commit))) {
+            rc = fail("History request cancelled.");
+            goto done;
+        }
+        git_commit_free(commit);
+        commit = NULL;
+    }
+done:
+    git_commit_free(commit);
+    git_revwalk_free(walk);
+    git_reference_free(ref);
+    return rc == GIT_ITEROVER ? 0 : rc;
+}
+
 static int idle(git_repository *repo) {
     return git_repository_state(repo) == GIT_REPOSITORY_STATE_NONE ? 0 :
         fail("Finish the pending repository operation before changing Git state.");

@@ -13,6 +13,7 @@ A() { "$driver" "$a" "$@"; }
 B() { "$driver" "$b" "$@"; }
 reject() { if "$@"; then echo "Expected rejection of $2" >&2; exit 1; fi; }
 A init
+test -z "$(A history)"
 echo ignored > "$a/.gitignore"
 touch "$a/ignored"
 printf 'hello 🌍\n' > "$a/[file].txt"
@@ -26,6 +27,8 @@ reject A commit empty
 A stage '[file].txt'
 A stage .gitignore
 A commit first
+first=$(git -C "$a" rev-parse HEAD)
+test "$(A history)" = "$(git -C "$a" log --format='%H%x09%an%x09%at%x09%B')"
 A create topic
 A switch topic
 A branches | grep -Fx '1 topic'
@@ -40,12 +43,21 @@ test -z "$(A status)"
 rm "$a/.git/HEAD.lock"
 A switch main
 test "$(cat "$a/[file].txt")" = 'hello 🌍'
+test "$(A history topic)" = "$(git -C "$a" log topic --format='%H%x09%an%x09%at%x09%B')"
+test "$(git -C "$a" branch --show-current)" = main
+test -z "$(A status)"
+reject A history nonexistent
+reject A history '' 41
 A origin "$remote"
 A push "$remote"
 B clone "$remote"
+test "$(B history)" = "$(A history)"
 echo second >> "$b/[file].txt"
 B stage '[file].txt'
-B commit second
+B commit $'second 🌍\n\nWith a body'
+second=$(git -C "$b" rev-parse HEAD)
+test "$(B history '' 1 | tail -n 1)" = more
+test "$(B history '' 1 "$second" 1)" = "$(A history)"
 B push "$remote"
 touch "$a/untracked"
 reject A pull "$remote"
@@ -57,6 +69,8 @@ test -z "$(A status)"
 echo third >> "$b/[file].txt"
 B stage '[file].txt'
 B commit third
+test "$(B history '' 1 "$second" 1 | cut -f1)" = "$first"
+test "$(B history | head -n 1 | cut -f1)" = "$(git -C "$b" rev-parse HEAD)"
 B push "$remote"
 rm "$a/[file].txt"
 A stage '[file].txt'
