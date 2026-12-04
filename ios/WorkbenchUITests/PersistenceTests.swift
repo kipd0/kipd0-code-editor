@@ -1,6 +1,43 @@
 import XCTest
 
 final class PersistenceTests: XCTestCase {
+    func testTerminalFullscreenRestoresWorkbench() {
+        let app = XCUIApplication()
+        app.launch()
+        continueAfterFailure = false
+        let projects = app.buttons["Projects"].firstMatch
+        if projects.waitForExistence(timeout: 3) { projects.tap() }
+        let newProject = app.buttons["New Project"].firstMatch
+        XCTAssertTrue(newProject.waitForExistence(timeout: 15), app.debugDescription)
+        newProject.tap()
+        let field = app.alerts.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("Terminal-" + UUID().uuidString.prefix(8))
+        app.alerts.buttons["Apply"].tap()
+        XCTAssertTrue(projects.waitForExistence(timeout: 15))
+        let terminal = app.buttons["Terminal"].firstMatch
+        if !terminal.isHittable {
+            let development = app.buttons["Development Tools"].firstMatch
+            XCTAssertTrue(development.waitForExistence(timeout: 10))
+            development.tap()
+        }
+        XCTAssertTrue(terminal.waitForExistence(timeout: 10), app.debugDescription)
+        terminal.tap()
+        let expand = app.buttons["Fullscreen Terminal"].firstMatch
+        let exit = app.buttons["Exit Fullscreen Terminal"].firstMatch
+        XCTAssertTrue(expand.waitForExistence(timeout: 10), app.debugDescription)
+        expand.tap()
+        XCTAssertTrue(exit.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(projects.exists)
+        XCTAssertTrue(app.buttons["Terminal session"].firstMatch.exists)
+        exit.tap()
+        XCTAssertTrue(projects.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(expand.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(exit.exists)
+        projects.tap()
+    }
+
     func testEditSaveAndRestore() {
         let app = XCUIApplication()
         app.launch()

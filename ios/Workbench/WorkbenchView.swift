@@ -192,6 +192,7 @@ struct WorkbenchView: View {
     @AppStorage(WorkbenchLayout.sideSplitRatioKey) private var sideSplitRatio = Double(WorkbenchLayout.defaultSplitRatio)
     @AppStorage(WorkbenchLayout.bottomSplitRatioKey) private var bottomSplitRatio = Double(WorkbenchLayout.defaultSplitRatio)
     @GestureState private var splitDrag: CGFloat = 0
+    @State private var terminalFullscreen = false
     @AppStorage("workbench.dockTab") private var dockTab = WorkbenchDockTab.terminal
     @AppStorage("workbench.dockVisibility") private var dockVisibility = ""
     @GestureState private var dockDrag: CGFloat = 0
@@ -308,7 +309,7 @@ struct WorkbenchView: View {
         GeometryReader { geometry in
             let width = geometry.size.width
             VStack(spacing: 0) {
-                if model.project == nil || !zenMode {
+                if model.project == nil || (!zenMode && !terminalFullscreen) {
                     toolbar(width: width).disabled(model.busy)
                     divider
                 } else if toolbarSearchMode != nil {
@@ -321,7 +322,7 @@ struct WorkbenchView: View {
                 }
                 if let project = model.project {
                     projectWorkbench(project).accessibilityHidden(toolbarSearchMode != nil)
-                    if !zenMode { statusBar }
+                    if !zenMode && !terminalFullscreen { statusBar }
                 } else {
                     library.disabled(model.busy)
                 }
@@ -361,6 +362,7 @@ struct WorkbenchView: View {
         .foregroundStyle(palette.primary)
         .task { model.run { try await model.start() } }
         .onChange(of: model.project) { project in
+            terminalFullscreen = false
             closeToolbarSearch()
             rustSetup = false
             terminals.activate(project)
@@ -721,22 +723,22 @@ struct WorkbenchView: View {
             let width = geometry.size.width
             let height = geometry.size.height
             let wide = width >= 620
-            let rail = wide && !zenMode
+            let rail = wide && !zenMode && !terminalFullscreen
             let path = (zenMode ? nil : previewPath).flatMap { $0.first == project ? $0 : nil }
             let navigatorWidth = WorkbenchLayout.navigatorWidth(explorerWidth + resizing, availableWidth: width)
             let needsDrawer = splitNeedsNavigatorDrawer(width: width)
             let inline = rail && sidebar && path == nil && navigatorWidth > 0 && !needsDrawer
-            let drawer = !zenMode && (path == nil ? (!wide || needsDrawer) && compactExplorer : previewExplorer)
+            let drawer = !terminalFullscreen && !zenMode && (path == nil ? (!wide || needsDrawer) && compactExplorer : previewExplorer)
             let workspaceWidth = width - (rail ? WorkbenchLayout.railWidth : 0) - (inline ? navigatorWidth : 0)
             let dockRequested = !zenMode && dockIsOpen(wide: wide) && !drawer
             let handle = WorkbenchLayout.resizeHandle
             let sideWidth = WorkbenchLayout.sideDockWidth(sideDockRatio, availableWidth: workspaceWidth - handle)
             let bottomHeight = WorkbenchLayout.dockHeight(dockRatio, availableHeight: height - handle)
-            let placement: PanePlacement? = wide && dockPlacement == .right && sideWidth > 0 && height >= 220
-                ? .right : wide && bottomHeight >= 132 ? .bottom : nil
+            let placement: PanePlacement? = terminalFullscreen ? nil : (wide && dockPlacement == .right && sideWidth > 0 && height >= 220
+                ? .right : wide && bottomHeight >= 132 ? .bottom : nil)
             let editorWidthWithDock = workspaceWidth - (placement == .right ? sideWidth + handle : 0)
-            let dockOpen = dockRequested && !(wide && placement == nil && editingSource != nil) &&
-                (path == nil || dockVisibility == "shown" || (!previewFullscreen && editorWidthWithDock >= 752))
+            let dockOpen = terminalFullscreen || (dockRequested && !(wide && placement == nil && editingSource != nil) &&
+                (path == nil || dockVisibility == "shown" || (!previewFullscreen && editorWidthWithDock >= 752)))
             let dockAvailable = (placement == .right ? workspaceWidth : height) - handle
             let preferredExtent = placement == .right ? sideWidth : bottomHeight
             let extent = placement.map {
@@ -862,6 +864,7 @@ struct WorkbenchView: View {
     }
 
     private func revealDock(_ tab: WorkbenchDockTab) {
+        if tab != .terminal { terminalFullscreen = false }
         if dockTab != tab || editingSource != nil { dismissKeyboard() }
         dockTab = tab
         dockVisibility = "shown"
@@ -870,6 +873,7 @@ struct WorkbenchView: View {
     }
 
     private func hideDock() {
+        terminalFullscreen = false
         dismissKeyboard()
         dockVisibility = "hidden"
     }
@@ -882,6 +886,7 @@ struct WorkbenchView: View {
     }
 
     private func selectDockTab(_ tab: WorkbenchDockTab) {
+        if tab != .terminal { terminalFullscreen = false }
         if dockTab != tab { dismissKeyboard() }
         dockTab = tab
     }
@@ -948,7 +953,7 @@ struct WorkbenchView: View {
             }
             .accessibilityLabel("Servers")
             .help("Select or manage servers")
-            if wide {
+            if wide && !terminalFullscreen {
                 Menu {
                     Button { dockPlacement = .right } label: {
                         Label("Dock on Right", systemImage: dockPlacement == .right ? "checkmark" : "rectangle.righthalf.inset.filled")
@@ -963,7 +968,19 @@ struct WorkbenchView: View {
                 .accessibilityLabel("Dock placement")
                 .help("Move the development dock")
             }
-            chromeIcon("Hide Panel", "xmark", action: hideDock)
+            if terminalFullscreen {
+                chromeIcon("Exit Fullscreen Terminal", "arrow.down.right.and.arrow.up.left") {
+                    terminalFullscreen = false
+                }
+            } else {
+                if dockTab == .terminal {
+                    chromeIcon("Fullscreen Terminal", "arrow.up.left.and.arrow.down.right") {
+                        closeToolbarSearch()
+                        terminalFullscreen = true
+                    }
+                }
+                chromeIcon("Hide Panel", "xmark", action: hideDock)
+            }
         }.background(palette.terminal)
     }
 
