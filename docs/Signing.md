@@ -1,6 +1,8 @@
-# Installing Build 01
+# Installing kipd0 for device testing
 
 A simulator build runs directly in Xcode. The Actions device artifact contains an unsigned arm64 app in Payload/Workbench.app. Download and unzip the GitHub artifact to obtain kipd0-unsigned.ipa.
+
+For Build 10, select the independent IPA workflow for `milestone-10-release` and match the run and artifact name to the candidate commit. Save the inner `kipd0-unsigned.ipa` to a location in Files that is downloaded to the device. If using SideStore, open **My Apps → +** and select that IPA. Browse shows SideStore's configured sources. A GitHub Actions artifact does not add an entry to those sources. Complete the signing and pairing setup in SideStore first. Record the SideStore version and exact error if it cannot open the IPA or install it. Keep a Files backup of Projects before changing signing identities or switching between a standalone install and a LiveContainer guest. [SideStore installation guide](https://docs.sidestore.io/docs/installation/install.html) · [SideStore local IPA troubleshooting](https://docs.sidestore.io/docs/troubleshooting/common-issues)
 
 For a personal device, open ios/Workbench.xcodeproj in Xcode, select the Workbench target, choose your development team under Signing & Capabilities, and assign an available bundle identifier. Enable automatic signing, select the paired device, enable Developer Mode if prompted, then Run. Xcode installs a build signed for that device. Development provisioning is time-limited.
 

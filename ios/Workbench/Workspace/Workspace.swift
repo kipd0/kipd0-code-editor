@@ -45,10 +45,15 @@ final class Workspace: ObservableObject {
     // the native editor can distinguish them from its own delegate callbacks.
     @Published var externalNames: [String: String] = [:]
     let previewChanges = PassthroughSubject<[String], Never>()
-    private var journals: [[String]: Task<Void, Never>] = [:]
+    private struct JournalWrite {
+        let id: UUID
+        let task: Task<Void, Never>
+    }
+    private var journals: [[String]: JournalWrite] = [:]
     private var autosaves: [[String]: Task<Void, Never>] = [:]
     private var writes: [[String]: Task<Void, Error>] = [:]
     private var cursors: [[String]: Task<Void, Never>] = [:]
+    private var restoringTabs = false
 
     private func rebuildVisibleEntries() {
         var ordered: [Entry] = []
@@ -84,7 +89,7 @@ final class Workspace: ObservableObject {
         }
     }
     private func rescheduleAutosaves() {
-        for path in tabs where buffers[path]?.dirty == true { changed(path) }
+        for path in tabs where buffers[path]?.dirty == true { scheduleAutosave(path) }
     }
     private func changed(_ path: [String], suggest: Bool = false) {
         analysis.edited(path, suggest:suggest)
@@ -92,6 +97,10 @@ final class Workspace: ObservableObject {
             previewChanges.send(path)
         }
         scheduleJournal(path)
+        scheduleAutosave(path)
+    }
+
+    private func scheduleAutosave(_ path: [String]) {
         autosaves[path]?.cancel()
         guard autosaveEnabled else { autosaves[path] = nil; return }
         let delay = UInt64(autosaveDelay) * 1_000_000_000
@@ -102,26 +111,38 @@ final class Workspace: ObservableObject {
         }
     }
 
-    private func scheduleJournal(_ path: [String]) {
-        guard journals[path] == nil else { return }
+    private func scheduleJournal(_ path: [String], immediate: Bool = false) {
+        guard journals[path] == nil, writes[path] == nil, buffers[path]?.dirty == true else { return }
         let delay: UInt64 = buffers[path]?.large == true ? 750_000_000 : 250_000_000
-        journals[path] = Task {
-            defer { if !Task.isCancelled { journals[path] = nil } }
+        let id = UUID()
+        let task = Task {
+            defer { if journals[path]?.id == id { journals[path] = nil } }
             while !Task.isCancelled {
-                do { try await Task.sleep(nanoseconds: delay) } catch { return }
+                if !immediate {
+                    do { try await Task.sleep(nanoseconds: delay) } catch { return }
+                }
                 guard let buffer = buffers[path], buffer.dirty else { return }
                 do { try await disk.checkpoint(.init(text: buffer.text, baseline: buffer.baseline), path: path) }
-                catch { self.error = error.localizedDescription; return }
+                catch { if !Task.isCancelled { self.error = error.localizedDescription }; return }
                 if buffers[path]?.changes == buffer.changes { return }
             }
         }
+        journals[path] = JournalWrite(id: id, task: task)
     }
 
-    func flushDrafts() async throws {
-        for path in tabs {
-            if let b = buffers[path], b.dirty {
-                try await disk.checkpoint(.init(text: b.text, baseline: b.baseline), path: path)
-            }
+    private func drainJournal(_ path: [String]) async {
+        if let journal = journals[path] {
+            journal.task.cancel()
+            await journal.task.value
+        }
+    }
+
+    func flushDrafts() async {
+        for path in tabs where buffers[path]?.dirty == true {
+            await drainJournal(path)
+            while let write = writes[path] { _ = try? await write.value }
+            scheduleJournal(path, immediate: true)
+            await journals[path]?.task.value
         }
     }
 
@@ -165,30 +186,48 @@ final class Workspace: ObservableObject {
         guard buffers[path] != nil else { return }
         if secondary == path { secondary = file == path ? nil : file }
         file = path
-        UserDefaults.standard.set(path, forKey: "file")
         persistTabs()
     }
-    private func persistTabs() { UserDefaults.standard.set(tabs, forKey: "editorTabs") }
+
+    private func persistTabs() {
+        guard !restoringTabs else { return }
+        UserDefaults.standard.set(tabs, forKey: "editorTabs")
+        if let file { UserDefaults.standard.set(file, forKey: "file") }
+        else { UserDefaults.standard.removeObject(forKey: "file") }
+    }
+
+    func requireSaved(_ paths: [[String]]) throws {
+        guard !paths.contains(where: { buffers[$0]?.dirty == true }) else { throw DiskError.newerEdits }
+    }
+
     func closeTab(_ path: [String]) async throws {
+        try requireSaved([path])
         autosaves.removeValue(forKey: path)?.cancel()
-        journals.removeValue(forKey: path)?.cancel()
+        journals.removeValue(forKey: path)?.task.cancel()
         analysis.closed(path)
         buffers.removeValue(forKey: path)
         tabs.removeAll { $0 == path }
         if secondary == path { secondary = nil }
         if file == path {
             if let next = tabs.last { activate(next) }
-            else { file = nil; UserDefaults.standard.removeObject(forKey: "file") }
+            else { file = nil }
         }
         persistTabs()
     }
     func reload(_ path: [String]) async throws {
-        autosaves[path]?.cancel()
-        journals[path]?.cancel()
-        journals[path] = nil
+        guard let before = buffers[path] else { return }
+        defer { scheduleJournal(path) }
+        autosaves.removeValue(forKey: path)?.cancel()
+        await drainJournal(path)
         if let write = writes[path] { _ = try? await write.value }
         let value = try await disk.read(path)
+        guard buffers[path]?.changes == before.changes, buffers[path]?.revision == before.revision else {
+            throw DiskError.newerEdits
+        }
         try await disk.discardDraft(path)
+        guard buffers[path]?.changes == before.changes, buffers[path]?.revision == before.revision else {
+            throw DiskError.newerEdits
+        }
         objectWillChange.send()
         buffers[path] = Buffer(text: value, baseline: value, revision: (buffers[path]?.revision ?? 0) + 1)
         analysis.edited(path)
@@ -237,11 +276,15 @@ final class Workspace: ObservableObject {
         guard let last = UserDefaults.standard.string(forKey: "workspace"), recent.contains(last) else { return }
         let path = UserDefaults.standard.stringArray(forKey: "file")
         let restored = UserDefaults.standard.array(forKey: "editorTabs") as? [[String]] ?? []
+        restoringTabs = true
+        defer { restoringTabs = false }
         try await open(last)
         for tab in restored.prefix(20) where tab.first == last && tab.count > 1 {
             do { try await load(tab) } catch { self.error = error.localizedDescription }
         }
         if let path, path.first == last, path.count > 1 { try await load(path) }
+        restoringTabs = false
+        persistTabs()
     }
 
     func syncProjectURL(_ name: String, requiresSaved: Bool = true) async throws -> URL {
@@ -313,29 +356,39 @@ final class Workspace: ObservableObject {
         UserDefaults.standard.set(name, forKey: "workspace")
     }
 
-    func close() async throws {
-        for path in tabs {
-            autosaves[path]?.cancel()
-            journals[path]?.cancel()
-            journals[path] = nil
-            if let write = writes[path] { _ = try? await write.value }
-            try await disk.discardDraft(path)
+    func close(discarding: Bool = false) async throws {
+        defer { if discarding { for path in tabs { scheduleJournal(path) } } }
+        if discarding {
+            let paths = tabs
+            let changes = paths.map { buffers[$0]?.changes }
+            for path in paths {
+                autosaves.removeValue(forKey: path)?.cancel()
+                await drainJournal(path)
+                if let write = writes[path] { _ = try? await write.value }
+                try await disk.discardDraft(path)
+            }
+            guard paths.map({ buffers[$0]?.changes }) == changes else { throw DiskError.newerEdits }
+        } else {
+            try requireSaved(tabs)
         }
-        await disk.unmount()
-        try await refreshProjects()
         clearFile()
         project = nil
         tree = [:]
         UserDefaults.standard.removeObject(forKey: "workspace")
+        await disk.unmount()
+        try await refreshProjects()
     }
 
     private func clearFile() {
+        for path in tabs {
+            autosaves.removeValue(forKey: path)?.cancel()
+            journals.removeValue(forKey: path)?.task.cancel()
+        }
         file = nil
         buffers = [:]
         tabs = []
         secondary = nil
         persistTabs()
-        UserDefaults.standard.removeObject(forKey: "file")
     }
 
     func expand(_ path: [String]) async throws {
@@ -378,7 +431,8 @@ final class Workspace: ObservableObject {
         while let write = writes[path] { try await write.value }
         guard let buffer = buffers[path], buffer.dirty else { return }
         let write = Task { @MainActor in
-            defer { writes[path] = nil }
+            defer { writes[path] = nil; scheduleJournal(path) }
+            await drainJournal(path)
             try await disk.save(buffer.text, path: path, baseline: buffer.baseline)
             guard var current = buffers[path] else { return }
             objectWillChange.send()
@@ -419,7 +473,7 @@ final class Workspace: ObservableObject {
         if let secondary, removed.contains(secondary) { self.secondary = nil }
         if let file, removed.contains(file) {
             if let next = tabs.last { activate(next) }
-            else { self.file = nil; UserDefaults.standard.removeObject(forKey: "file") }
+            else { self.file = nil }
         }
         persistTabs()
         tree = tree.filter { !$0.key.starts(with: path) }

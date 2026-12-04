@@ -10,6 +10,7 @@ enum DiskError: String, LocalizedError {
     case command = "Unsupported command or missing argument. Type help."
     case tabs = "Close a tab before opening another (20-tab limit)."
     case conflict = "The file changed on disk. Your edits are still open. Copy them before reloading."
+    case newerEdits = "The buffer changed during this operation. Review and save the newer edits before continuing."
     var errorDescription: String? { rawValue }
 }
 

@@ -30,6 +30,7 @@ struct WorkbenchView: View {
     @State private var searching = false
     @State private var searchError: String?
     @Environment(\.scenePhase) private var phase
+    @State private var flushingDrafts = false
     @State private var versions: [URL] = []
     @State private var importing = false
     @State private var gitSelection: GitSelection?
@@ -65,6 +66,7 @@ struct WorkbenchView: View {
         } else {
             model.run {
                 for path in dirty { try await model.saveBuffer(path) }
+                try model.requireSaved(paths)
                 try await action()
             }
         }
@@ -157,8 +159,9 @@ struct WorkbenchView: View {
                 } else { model.analysis.resumeIfRequested(afterRefresh: false) }
             } else {
                 model.analysis.suspend()
-                Task {
-                    do { try await model.flushDrafts() } catch { model.error = error.localizedDescription }
+                if !flushingDrafts {
+                    flushingDrafts = true
+                    Task { await model.flushDrafts(); flushingDrafts = false }
                 }
             }
         }
@@ -216,7 +219,7 @@ struct WorkbenchView: View {
             Button("Cancel", role: .cancel) {}
         } message: { Text("Unsaved edits to this file will be discarded.") }
         .alert("Close without saving?", isPresented: $closing) {
-            Button("Discard Edits", role: .destructive) { model.run { try await model.close(); selection = nil } }
+            Button("Discard Edits", role: .destructive) { model.run { try await model.close(discarding: true); selection = nil } }
             Button("Cancel", role: .cancel) {}
         } message: { Text("Unsaved edits in all open tabs will be lost. Copy any edits you want to keep first.") }
         .alert("Unsaved changes", isPresented: Binding(get: { pendingLeave != nil }, set: { if !$0 { pendingLeave = nil } }), presenting: pendingLeave) { request in
@@ -283,6 +286,7 @@ struct WorkbenchView: View {
                 if discard { try await model.reload(path) }
                 else { try await model.saveBuffer(path) }
             }
+            try model.requireSaved(request.paths)
             try await request.action()
         }
     }

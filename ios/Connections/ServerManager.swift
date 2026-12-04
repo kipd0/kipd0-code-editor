@@ -140,29 +140,6 @@ private func importBytes(_ url: URL, limit: Int) async throws -> Data {
     }.value
 }
 
-private enum SourcePicker: String, Identifiable {
-    case files, key, project
-    var id: String { rawValue }
-}
-
-private struct FilesPicker: UIViewControllerRepresentable {
-    let picked: (URL?) -> Void
-
-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let picked: (URL?) -> Void
-        init(_ picked: @escaping (URL?) -> Void) { self.picked = picked }
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { picked(urls.first) }
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { picked(nil) }
-    }
-    func makeCoordinator() -> Coordinator { Coordinator(picked) }
-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: false)
-        picker.delegate = context.coordinator
-        return picker
-    }
-    func updateUIViewController(_ picker: UIDocumentPickerViewController, context: Context) {}
-}
-
 private struct ProjectSourceBrowser: View {
     let workspace: Workspace
     let project: String
@@ -215,7 +192,10 @@ private struct ServerDetail: View {
     @State private var listed = false
     @State private var command = ""
     @State private var output = ""
-    @State private var picker: SourcePicker?
+    private enum FilePurpose { case upload, key }
+    @State private var filePurpose = FilePurpose.upload
+    @State private var importingFile = false
+    @State private var selectingProjectFile = false
     @State private var exporting = false
     @State private var exportFile: ExportFile?
     @State private var filename = ""
@@ -294,30 +274,14 @@ private struct ServerDetail: View {
                 catch { status = error.localizedDescription }
             }, secondaryButton: .cancel())
         }
-        .sheet(item: $picker) { kind in
-            if kind == .project {
-                ProjectSourceBrowser(workspace: workspace, project: project) { selected in
-                    picker = nil
-                    guard let name = selected.last else { return }
-                    prepareUpload(name) { try await workspace.uploadBytes(selected) }
-                }
-            } else {
-                FilesPicker { url in
-                    picker = nil
-                    guard let url else { return }
-                    if kind == .key {
-                        start {
-                            let bytes = try await importBytes(url, limit: 65536)
-                            guard let key = String(data: bytes, encoding: .utf8), key.contains("PRIVATE KEY-----") else { throw GitFailure("Select an OpenSSH or PEM private key.") }
-                            secret = key
-                            status = "Private key loaded for this screen."
-                        }
-                    } else {
-                        prepareUpload(url.lastPathComponent) { try await importBytes(url, limit: Int(WS_MAX_FILE)) }
-                    }
-                }
+        .sheet(isPresented: $selectingProjectFile) {
+            ProjectSourceBrowser(workspace: workspace, project: project) { selected in
+                selectingProjectFile = false
+                guard let name = selected.last else { return }
+                prepareUpload(name) { try await workspace.uploadBytes(selected) }
             }
         }
+        .fileImporter(isPresented: $importingFile, allowedContentTypes: [.data], onCompletion: receiveFile)
         .fileExporter(isPresented: $exporting, document: exportFile, contentType: .data, defaultFilename: filename) { result in
             if case .failure(let error) = result { status = error.localizedDescription }
             exportFile = nil
@@ -344,7 +308,7 @@ private struct ServerDetail: View {
     private var login: some View {
         Section("\(server.user)@\(server.host):\(server.port)") {
             if server.keyAuth {
-                Button("Import Private Key…") { picker = .key }
+                Button("Import Private Key…") { filePurpose = .key; importingFile = true }
             } else {
                 SecureField("Password (blank uses saved login)", text: $secret)
                     .textContentType(.password).autocorrectionDisabled().textInputAutocapitalization(.never)
@@ -374,14 +338,35 @@ private struct ServerDetail: View {
                     Button("Confirm Upload (\(pending.data.count) bytes)") { upload(pending) }
                     Button("Cancel Upload", role: .cancel) { self.pending = nil }
                 } else {
-                    Button("Upload from Files…") { picker = .files }
-                    Button("Upload from Project…") { picker = .project }
+                    Button("Upload from Files…") { filePurpose = .upload; importingFile = true }
+                    Button("Upload from Project…") { selectingProjectFile = true }
                 }
                 ForEach(entries) { item in
                     Button { if item.directory { browse(path + [item.name]) } else { download(item.name) } }
                     label: { Label(item.name, systemImage: item.directory ? "folder" : "square.and.arrow.down") }
                 }
             }
+        }
+    }
+
+    private func receiveFile(_ result: Result<URL, Error>) {
+        switch result {
+        case let .success(url):
+            switch filePurpose {
+            case .key:
+                start {
+                    let bytes = try await importBytes(url, limit: 65536)
+                    guard let key = String(data: bytes, encoding: .utf8), key.contains("PRIVATE KEY-----") else {
+                        throw GitFailure("Select an OpenSSH or PEM private key.")
+                    }
+                    secret = key
+                    status = "Private key loaded for this screen."
+                }
+            case .upload:
+                prepareUpload(url.lastPathComponent) { try await importBytes(url, limit: Int(WS_MAX_FILE)) }
+            }
+        case let .failure(error):
+            if (error as NSError).code != NSUserCancelledError { status = error.localizedDescription }
         }
     }
     private func start(_ action: @escaping @MainActor () async throws -> Void) {
