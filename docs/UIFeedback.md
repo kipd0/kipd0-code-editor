@@ -4,7 +4,7 @@ Collect physical iPad feedback here before implementing the fixes together. Pres
 
 ## UI-001 — Inline Spotlight-style toolbar search
 
-- Status: Open. Priority: Medium (interaction/usability).
+- Status: Implemented. Apple CI and device verification pending. Implemented with the shared toolbar field and the existing bounded offline filename search. Priority: Medium (interaction/usability).
 - Current behavior (owner screenshots, 2026-12-04): tapping the main toolbar's “Search files or commands” field opens a large Quick Open sheet with a separate search field and file list. The original toolbar field cannot directly accept the query.
 - Requested behavior: the toolbar search itself is editable; typing immediately displays matching project filenames in a compact list anchored below the field, similar to the iPad Spotlight interaction shown by the owner. No separate full-size search window or duplicate search field on regular-width iPad.
 - Acceptance: focus the original field with one tap; type a partial filename and show live filtered matches including filename and relative path to distinguish duplicates; select a result to open the file via existing unsaved-change protection; close the list when a result is selected or dismissed (Escape/outside tap); preserve the workspace behind it. Reuse existing local quick-open search and limits, with no network dependency. Support touch and hardware keyboard selection, and adapt the same single-field experience to compact widths. Preserve existing separate project-content search and command palette capabilities; the toolbar label should accurately describe supported searches.
@@ -12,7 +12,7 @@ Collect physical iPad feedback here before implementing the fixes together. Pres
 
 ## UI-002 — Inline command palette with pinned commands
 
-- Status: Open. Priority: Medium.
+- Status: Implemented. Apple CI and device verification pending. Implemented with an anchored command list and persistent pins keyed by command ID. Priority: Medium.
 - Current behavior: the toolbar command palette opens a large separate sheet.
 - Requested behavior: use a compact anchored scrollable menu like the Run dropdown, leaving the workspace visible. Keep live command filtering, touch and keyboard execution, and dismissal. Long-press a command to pin/unpin it; pinned commands appear first and persist across opens/relaunches. Use real command identifiers and preserve existing actions and shortcuts. Provide accessible pin/unpin alternatives; long-press must not execute the command.
 

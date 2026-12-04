@@ -38,7 +38,14 @@ final class PersistenceTests: XCTestCase {
         button("explorer.newFile")
         enter("test.rs")
         XCTAssertTrue(app.buttons["Open tab main.swift"].waitForExistence(timeout: 8))
-        button("Open tab main.swift")
+        let quickOpen = app.textFields["Search project files"]
+        XCTAssertTrue(quickOpen.waitForExistence(timeout: 10))
+        quickOpen.tap()
+        quickOpen.typeText("main.sw")
+        let match = app.buttons["quickOpen.result.Sources/main.swift"]
+        XCTAssertTrue(match.waitForExistence(timeout: 10), app.debugDescription)
+        match.tap()
+        XCTAssertFalse(match.exists)
         XCTAssertEqual(source.value as? String, "let answer = 42")
         button("Projects")
         button(project)

@@ -33,6 +33,127 @@ private enum WorkbenchDockTab: String, CaseIterable {
     case problems = "Problems", terminal = "Terminal", build = "Build Output", sync = "Sync"
 }
 
+private enum ToolbarSearchMode: String {
+    case files = "Search project files", commands = "Filter commands"
+}
+
+private enum WorkbenchCommand: String, CaseIterable {
+    case quickOpen, projectSearch, toggleZen, find, goToLine, save
+    case comment, delimiter, fold, addCursor, clearCursors
+
+    var title: String {
+        switch self {
+        case .quickOpen: return "Quick Open"
+        case .projectSearch: return "Project Search"
+        case .toggleZen: return "Toggle Zen Mode"
+        case .find: return "Find in File"
+        case .goToLine: return "Go to Line"
+        case .save: return "Save"
+        case .comment: return "Toggle Comment"
+        case .delimiter: return "Matching Delimiter"
+        case .fold: return "Fold / Unfold"
+        case .addCursor: return "Add Cursor"
+        case .clearCursors: return "Clear Extra Cursors"
+        }
+    }
+}
+
+private struct ToolbarSearchAnchor: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
+private struct SearchDismissArea: Shape {
+    let field: CGRect
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path(rect)
+        path.addRect(field)
+        return path
+    }
+}
+
+private struct ToolbarSearchField: UIViewRepresentable {
+    @Binding var query: String
+    let mode: ToolbarSearchMode?
+    let palette: WorkbenchPalette
+    let activate: () -> Void
+    let dismiss: () -> Void
+    let move: (Int) -> Void
+    let submit: () -> Void
+
+    final class Field: UITextField {
+        var move: ((Int) -> Void)?
+        var dismiss: (() -> Void)?
+
+        override var keyCommands: [UIKeyCommand]? {
+            let commands = [
+                UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: [], action: #selector(up)),
+                UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: [], action: #selector(down)),
+                UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(escape))
+            ]
+            commands.forEach { $0.wantsPriorityOverSystemBehavior = true }
+            return commands
+        }
+
+        @objc private func up() { if markedTextRange == nil { move?(-1) } }
+        @objc private func down() { if markedTextRange == nil { move?(1) } }
+        @objc private func escape() { dismiss?() }
+    }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var parent: ToolbarSearchField
+        init(_ parent: ToolbarSearchField) { self.parent = parent }
+
+        @objc func changed(_ field: UITextField) { parent.query = field.text ?? "" }
+        func textFieldDidBeginEditing(_ textField: UITextField) { parent.activate() }
+        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+            if textField.markedTextRange == nil { parent.submit() }
+            return false
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> Field {
+        let field = Field()
+        field.delegate = context.coordinator
+        field.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
+        field.font = .preferredFont(forTextStyle: .subheadline)
+        field.adjustsFontForContentSizeCategory = true
+        field.autocapitalizationType = .none
+        field.autocorrectionType = .no
+        field.returnKeyType = .go
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return field
+    }
+
+    func updateUIView(_ field: Field, context: Context) {
+        let coordinator = context.coordinator
+        let previousMode = coordinator.parent.mode
+        coordinator.parent = self
+        if field.text != query && field.markedTextRange == nil { field.text = query }
+        let placeholder = (mode ?? .files).rawValue
+        field.attributedPlaceholder = NSAttributedString(string: placeholder,
+            attributes: [.foregroundColor: palette.uiColor(\.secondary)])
+        field.accessibilityLabel = placeholder
+        field.textColor = palette.uiColor(\.primary)
+        field.tintColor = palette.uiColor(\.accent)
+        field.move = move
+        field.dismiss = dismiss
+        if previousMode != mode || (mode != nil && field.window == nil) {
+            DispatchQueue.main.async { [weak field, weak coordinator] in
+                guard let field, let coordinator, coordinator.parent.mode == mode else { return }
+                if mode != nil { field.becomeFirstResponder() }
+                else { field.resignFirstResponder() }
+            }
+        }
+    }
+}
+
 struct WorkbenchView: View {
     @StateObject private var model = Workspace()
     @Environment(\.workbenchPalette) private var palette
@@ -41,6 +162,13 @@ struct WorkbenchView: View {
     @State private var searchMode: String?
     @State private var query = ""
     @State private var replacement = ""
+    @State private var toolbarSearchMode: ToolbarSearchMode?
+    @State private var toolbarQuery = ""
+    @State private var fileMatches: [SearchHit] = []
+    @State private var fileSearchPending = false
+    @State private var fileSearchError: String?
+    @State private var selectedMatch = 0
+    @AppStorage("workbench.pinnedCommands") private var pinnedCommands = ""
     private struct ReplacementReview {
         let path: [String]
         let change: LiteralReplacement
@@ -174,19 +302,56 @@ struct WorkbenchView: View {
                 if model.project == nil || !zenMode {
                     toolbar(width: width).disabled(model.busy)
                     divider
+                } else if toolbarSearchMode != nil {
+                    toolbarSearch
+                        .frame(maxWidth: 380)
+                        .padding(.horizontal, 12)
+                        .frame(maxWidth: .infinity)
+                        .background(palette.toolbar)
+                    divider
                 }
                 if let project = model.project {
-                    projectWorkbench(project)
+                    projectWorkbench(project).accessibilityHidden(toolbarSearchMode != nil)
                     if !zenMode { statusBar }
                 } else {
                     library.disabled(model.busy)
                 }
             }
         }
+        .overlayPreferenceValue(ToolbarSearchAnchor.self) { anchor in
+            if toolbarSearchMode != nil, let anchor {
+                GeometryReader { proxy in
+                    toolbarResults(at: proxy[anchor], size: proxy.size)
+                }
+            }
+        }
+        .task(id: toolbarSearchMode == .files ? toolbarQuery : nil) {
+            guard toolbarSearchMode == .files else { return }
+            let query = toolbarQuery
+            do {
+                try await Task.sleep(nanoseconds: 180_000_000)
+                let matches = try await model.search(query, content: false)
+                try Task.checkCancellation()
+                fileMatches = matches
+                fileSearchPending = false
+            } catch is CancellationError {
+            } catch {
+                guard !Task.isCancelled else { return }
+                fileSearchError = error.localizedDescription
+                fileSearchPending = false
+            }
+        }
+        .onChange(of: toolbarQuery) { _ in
+            selectedMatch = 0
+            fileMatches = []
+            fileSearchError = nil
+            fileSearchPending = toolbarSearchMode == .files
+        }
         .background { palette.editor.ignoresSafeArea() }
         .foregroundStyle(palette.primary)
         .task { model.run { try await model.start() } }
         .onChange(of: model.project) { project in
+            closeToolbarSearch()
             terminals.activate(project)
             if let project {
                 let data = UserDefaults.standard.data(forKey: WorkbenchServerProfiles.key(project)) ?? Data()
@@ -329,73 +494,62 @@ struct WorkbenchView: View {
     private func toolbar(width: CGFloat) -> some View {
         let wide = width >= 620
         let detailed = width >= 850
-        return HStack(spacing: 0) {
-            if let project = model.project {
-                chromeIcon("Toggle explorer", "sidebar.left") {
-                    toggleExplorer(wide: wide, forceDrawer: splitNeedsNavigatorDrawer(width: width))
-                }
-                    .keyboardShortcut("b")
-                if detailed {
-                    Text("kipd0").font(.headline).fixedSize()
-                    Text("/").foregroundStyle(palette.secondary).padding(.horizontal, 8)
-                }
-                Button {
-                    leaving(model.tabs) { try await model.close(); selection = nil }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(model.externalNames[project] ?? project).font(.subheadline.weight(.semibold))
-                            .lineLimit(1).truncationMode(.middle)
-                        Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
-                            .foregroundStyle(palette.secondary)
+        return VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                if let project = model.project {
+                    chromeIcon("Toggle explorer", "sidebar.left") {
+                        toggleExplorer(wide: wide, forceDrawer: splitNeedsNavigatorDrawer(width: width))
                     }
-                    .frame(minHeight: 44).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Projects")
-                .accessibilityValue(model.externalNames[project] ?? project)
-                .help("Switch project")
-                .frame(maxWidth: detailed ? 175 : nil, alignment: .leading)
-                .layoutPriority(1)
-                Spacer(minLength: 6)
-                if detailed {
-                    Button { beginSearch("Quick Open") } label: {
-                        Label("Search files or commands", systemImage: "magnifyingglass")
-                            .font(.subheadline)
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 12)
-                            .frame(height: 29)
-                            .background(palette.editor, in: RoundedRectangle(cornerRadius: 6))
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
+                        .keyboardShortcut("b")
+                    if detailed {
+                        Text("kipd0").font(.headline).fixedSize()
+                        Text("/").foregroundStyle(palette.secondary).padding(.horizontal, 8)
+                    }
+                    Button {
+                        leaving(model.tabs) { try await model.close(); selection = nil }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(model.externalNames[project] ?? project).font(.subheadline.weight(.semibold))
+                                .lineLimit(1).truncationMode(.middle)
+                            Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                                .foregroundStyle(palette.secondary)
+                        }
+                        .frame(minHeight: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(palette.secondary)
-                    .frame(maxWidth: 300)
-                    .keyboardShortcut("p")
+                    .accessibilityLabel("Projects")
+                    .accessibilityValue(model.externalNames[project] ?? project)
+                    .help("Switch project")
+                    .frame(maxWidth: detailed ? 175 : nil, alignment: .leading)
+                    .layoutPriority(1)
                     Spacer(minLength: 6)
-                }
-                if model.busy { ProgressView().controlSize(.small).padding(.horizontal, 5) }
-                if wide {
-                    if detailed { connectionControl }
-                    runControl
-                    chromeIcon("Command Palette", "command") { beginSearch("Command Palette") }
-                        .keyboardShortcut("p", modifiers: [.command, .shift])
-                    splitAndPreviewMenu(width: width)
-                    chromeIcon("Settings", "gearshape") { settings = true }
-                } else {
-                    chromeIcon("Development panel", "rectangle.bottomthird.inset.filled") {
-                        toggleDock(dockTab, wide: wide)
+                    if wide {
+                        toolbarSearch.frame(maxWidth: 300)
+                        Spacer(minLength: 6)
                     }
-                    .accessibilityValue(dockIsOpen(wide: wide) ? "Shown" : "Hidden")
+                    if model.busy { ProgressView().controlSize(.small).padding(.horizontal, 5) }
+                    if wide {
+                        if detailed { connectionControl }
+                        runControl
+                        chromeIcon("Command Palette", "command") { beginSearch("Command Palette") }
+                            .keyboardShortcut("p", modifiers: [.command, .shift])
+                        splitAndPreviewMenu(width: width)
+                        chromeIcon("Settings", "gearshape") { settings = true }
+                    } else {
+                        chromeIcon("Development panel", "rectangle.bottomthird.inset.filled") {
+                            toggleDock(dockTab, wide: wide)
+                        }
+                        .accessibilityValue(dockIsOpen(wide: wide) ? "Shown" : "Hidden")
+                    }
+                    workspaceMenu(wide: wide, detailed: detailed)
+                } else {
+                    Text("kipd0").font(.headline).padding(.leading, 16)
+                    Spacer()
+                    if model.busy { ProgressView().controlSize(.small) }
+                    chromeIcon("Settings", "gearshape") { settings = true }
                 }
-                workspaceMenu(wide: wide, detailed: detailed)
-            } else {
-                Text("kipd0").font(.headline).padding(.leading, 16)
-                Spacer()
-                if model.busy { ProgressView().controlSize(.small) }
-                chromeIcon("Settings", "gearshape") { settings = true }
             }
+            if model.project != nil && !wide { toolbarSearch.padding(.horizontal, 12) }
         }
         .padding(.trailing, 4)
         .frame(minHeight: 48)
@@ -473,8 +627,7 @@ struct WorkbenchView: View {
                 Button("Command Palette") { beginSearch("Command Palette") }
                     .keyboardShortcut("p", modifiers: [.command, .shift])
             }
-            Button("Quick Open") { beginSearch("Quick Open") }
-                .keyboardShortcut(detailed ? nil : KeyboardShortcut("p"))
+            Button("Quick Open") { beginSearch("Quick Open") }.keyboardShortcut("p")
             Button("Project Search") { beginSearch("Project Search") }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
             if !wide {
@@ -1280,7 +1433,181 @@ struct WorkbenchView: View {
         }.background(palette.explorer)
     }
 
+    private var toolbarSearch: some View {
+        HStack(spacing: 8) {
+            Image(systemName: toolbarSearchMode == .commands ? "command" : "magnifyingglass")
+                .foregroundStyle(palette.secondary).accessibilityHidden(true)
+            ToolbarSearchField(query: $toolbarQuery, mode: toolbarSearchMode, palette: palette,
+                               activate: {
+                                   if toolbarSearchMode == nil { openToolbarSearch(.files) }
+                               }, dismiss: closeToolbarSearch, move: moveSearchSelection, submit: submitSearch)
+                .frame(height: 44)
+            if toolbarSearchMode != nil {
+                chromeIcon("Dismiss search", "xmark", action: closeToolbarSearch)
+            }
+        }
+        .padding(.leading, 10)
+        .background {
+            RoundedRectangle(cornerRadius: 6).fill(palette.editor).padding(.vertical, 5)
+        }
+        .anchorPreference(key: ToolbarSearchAnchor.self, value: .bounds) { $0 }
+    }
+
+    private var pinnedIDs: [String] { pinnedCommands.split(separator: ",").map(String.init) }
+
+    private var matchingCommands: [WorkbenchCommand] {
+        let commands = WorkbenchCommand.allCases.filter { command in
+            switch command {
+            case .quickOpen, .projectSearch, .toggleZen: return true
+            case .fold, .addCursor, .clearCursors: return model.file.flatMap { model.buffers[$0]?.large } == false
+            default: return model.file != nil
+            }
+        }.filter { toolbarQuery.isEmpty || $0.title.localizedCaseInsensitiveContains(toolbarQuery) }
+        let pins = pinnedIDs
+        return pins.compactMap { WorkbenchCommand(rawValue: $0) }.filter { commands.contains($0) }
+            + commands.filter { !pins.contains($0.rawValue) }
+    }
+
+    private func togglePin(_ command: WorkbenchCommand) {
+        var ids = pinnedIDs
+        if let index = ids.firstIndex(of: command.rawValue) { ids.remove(at: index) }
+        else { ids.append(command.rawValue) }
+        pinnedCommands = ids.joined(separator: ",")
+        selectedMatch = matchingCommands.firstIndex(of: command) ?? 0
+    }
+
+    private func toolbarResults(at field: CGRect, size: CGSize) -> some View {
+        let width = min(max(field.width, 290), size.width - 16)
+        let left = max(8, min(field.minX, size.width - width - 8))
+        let top = field.maxY + 3
+        let count = toolbarSearchMode == .commands ? matchingCommands.count : fileMatches.count
+        let height = CGFloat(max(1, min(count, 6))) * 44 + 8
+        return ZStack(alignment: .topLeading) {
+            Color.clear
+                .contentShape(SearchDismissArea(field: field), eoFill: true)
+                .onTapGesture(perform: closeToolbarSearch)
+                .accessibilityHidden(true)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 0) {
+                        if toolbarSearchMode == .commands {
+                            let commands = matchingCommands
+                            ForEach(Array(commands.enumerated()), id: \.element) { index, command in
+                                let pinned = pinnedIDs.contains(command.rawValue)
+                                let pinTitle = pinned ? "Unpin command" : "Pin command"
+                                searchResult(command.title, index: index, pinned: pinned) { run(command) }
+                                    .contextMenu { Button(pinTitle) { togglePin(command) } }
+                                    .accessibilityAction(named: Text(pinTitle)) { togglePin(command) }
+                                    .id(index)
+                            }
+                            if commands.isEmpty { searchMessage("No matching commands") }
+                        } else {
+                            ForEach(Array(fileMatches.enumerated()), id: \.element.id) { index, hit in
+                                let relative = hit.path.dropFirst().joined(separator: "/")
+                                searchResult(hit.preview, detail: relative, index: index) { openSearchFile(hit.path) }
+                                    .accessibilityIdentifier("quickOpen.result." + relative)
+                                    .id(index)
+                            }
+                            if fileMatches.isEmpty {
+                                searchMessage(fileSearchError ?? (fileSearchPending ? "Searching…" : "No matching files"))
+                            }
+                        }
+                    }.padding(4)
+                }
+                .onChange(of: selectedMatch) { proxy.scrollTo($0) }
+            }
+            .frame(width: width)
+            .frame(height: max(0, min(height, size.height - top - 8)))
+            .background(palette.toolbar, in: RoundedRectangle(cornerRadius: 8))
+            .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(palette.separator).allowsHitTesting(false) }
+            .shadow(color: .black.opacity(0.24), radius: 8, y: 4)
+            .offset(x: left, y: top)
+        }
+    }
+
+    private func searchMessage(_ message: String) -> some View {
+        Text(message).font(.subheadline).foregroundStyle(palette.secondary)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(.horizontal, 10)
+    }
+
+    private func searchResult(_ title: String, detail: String? = nil, index: Int, pinned: Bool = false,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.subheadline).foregroundStyle(palette.primary).lineLimit(1)
+                    if let detail {
+                        Text(detail).font(.caption).foregroundStyle(palette.secondary)
+                            .lineLimit(1).truncationMode(.middle)
+                    }
+                }
+                Spacer(minLength: 0)
+                if pinned { Image(systemName: "pin.fill").foregroundStyle(palette.accent).accessibilityHidden(true) }
+            }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+            .background(index == selectedMatch ? palette.selection : .clear, in: RoundedRectangle(cornerRadius: 5))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(index == selectedMatch ? .isSelected : [])
+        .accessibilityValue(pinned ? "Pinned" : "")
+    }
+
+    private func openToolbarSearch(_ mode: ToolbarSearchMode) {
+        toolbarQuery = ""
+        fileMatches = []
+        selectedMatch = 0
+        fileSearchError = nil
+        fileSearchPending = mode == .files
+        toolbarSearchMode = mode
+    }
+
+    private func closeToolbarSearch() {
+        toolbarSearchMode = nil
+        toolbarQuery = ""
+    }
+
+    private func moveSearchSelection(_ offset: Int) {
+        let count = toolbarSearchMode == .commands ? matchingCommands.count : fileMatches.count
+        if count > 0 { selectedMatch = min(max(0, selectedMatch + offset), count - 1) }
+    }
+
+    private func submitSearch() {
+        if toolbarSearchMode == .commands {
+            let commands = matchingCommands
+            if commands.indices.contains(selectedMatch) { run(commands[selectedMatch]) }
+        } else if fileMatches.indices.contains(selectedMatch) {
+            openSearchFile(fileMatches[selectedMatch].path)
+        }
+    }
+
+    private func openSearchFile(_ path: [String]) {
+        closeToolbarSearch()
+        if let filename = path.last, PreviewKind.opensFromExplorer(filename) { openPreview(path); return }
+        switchFile(to: path) {
+            try await model.load(path)
+            compactExplorer = false
+            previewExplorer = false
+        }
+    }
+
+    private func run(_ command: WorkbenchCommand) {
+        if command == .quickOpen { openToolbarSearch(.files); return }
+        closeToolbarSearch()
+        switch command {
+        case .quickOpen: break
+        case .save: model.run { try await model.save() }
+        case .toggleZen: zenMode.toggle()
+        case .find, .goToLine, .projectSearch: beginSearch(command.title)
+        default: editorCommand(command.title)
+        }
+    }
+
     private func beginSearch(_ mode: String) {
+        if mode == "Quick Open" { openToolbarSearch(.files); return }
+        if mode == "Command Palette" { openToolbarSearch(.commands); return }
+        closeToolbarSearch()
         replacementTask?.cancel()
         replacementReview = nil
         query = ""
@@ -1312,20 +1639,6 @@ struct WorkbenchView: View {
                         .buttonStyle(.borderedProminent)
                         .controlSize(.large)
                         .disabled(Int(query) == nil)
-                } else if searchMode == "Command Palette" {
-                    let commands = ["Quick Open", "Project Search", "Toggle Zen Mode"] + (model.file == nil ? [] : ["Find in File", "Go to Line", "Save", "Toggle Comment", "Matching Delimiter"] + (model.buffers[model.file ?? []]?.large == true ? [] : ["Fold / Unfold", "Add Cursor", "Clear Extra Cursors"]))
-                    List(commands.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }, id: \.self) { command in
-                        Button(command) {
-                            switch command {
-                            case "Save": searchMode = nil; model.run { try await model.save() }
-                            case "Toggle Zen Mode": searchMode = nil; zenMode.toggle()
-                            case "Add Cursor", "Clear Extra Cursors", "Toggle Comment", "Matching Delimiter", "Fold / Unfold":
-                                searchMode = nil
-                                editorCommand(command)
-                            default: beginSearch(command)
-                            }
-                        }
-                    }
                 } else if searchMode == "Find in File" {
                     TextField("Replace with", text: $replacement).textFieldStyle(.roundedBorder).padding(.horizontal)
                     Button("Find Next") { findNext(replace: false) }.disabled(query.isEmpty)
@@ -1387,11 +1700,11 @@ struct WorkbenchView: View {
             } message: { Text(verbatim: $0.path.dropFirst().joined(separator: "/")) }
             .onDisappear { replacementTask?.cancel(); replacementReview = nil }
             .task(id: (searchMode ?? "") + ":" + query) {
-                guard let mode = searchMode, ["Quick Open", "Project Search"].contains(mode) else { return }
+                guard searchMode == "Project Search" else { return }
                 searching = true
                 do {
                     try await Task.sleep(nanoseconds: 250_000_000)
-                    let result = try await model.search(query, content: mode == "Project Search")
+                    let result = try await model.search(query, content: true)
                     try Task.checkCancellation()
                     hits = result
                     searchError = nil
