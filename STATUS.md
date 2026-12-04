@@ -24,7 +24,8 @@
 - [x] Build 09B — independent IPA succeeded at caac8a2 and the owner reported 14/14 core checks passed on iPad with Termux.
 - [x] Build 09B — SSH shutdown correction passed Linux CI and all 5/5 owner-reported targeted iPad smoke checks on the corrected IPA.
 - [ ] Build 09 — full release acceptance pending: recurring simulator autosave-switch failure and extended device coverage tracked in Build 10.
-- [ ] Build 10 — release candidate implementation and acceptance pending.
+- [x] Build 10 — release candidate implementation on `milestone-10-release`.
+- [ ] Build 10 — full CI, candidate IPA and physical device acceptance pending.
 
 ## Implemented
 
@@ -577,3 +578,21 @@ Downloaded the last verified Build 09 IPA through the GitHub connector. The oute
 The save path drains older in-flight recovery work before advancing a buffer's baseline. Foreground-loss flushes use the same journal path, and ordinary navigation guards against edits arriving during save. Reload checks that the buffer still matches the user's discard request. Tab restoration leaves saved navigation metadata in place until restoration finishes. The simulator test retains the original checks and adds manual Save from the dirty-navigation prompt and preference/content persistence through relaunch.
 
 Swift parsing and whitespace passed locally. The pinned OpenSSH suite passed the inherited PTY interrupt deadline and SFTP safety cases, including duplicate refusal and canceled publication. GitHub transport and preview isolation and console tests passed. Apple file coordination, the new picker and the extended simulator sequence await final CI and device testing.
+
+### Final release candidate handoff
+
+Version 1.0 build 10 retains the iOS/iPadOS 16 deployment target and the Workbench bundle identifier. Intermediate commits were pushed as `9cda552`, `8495024`, `bfda768`, `00d1b3f`, `0e1fabf` and `bb98e95`. The final branch push requests full CI and an independent unsigned IPA once each. Both workflows validate the device package before uploading. The full workflow retains storage, Git, simulator, transport and helper tests and adds the literal replacement checks. [Full CI](https://github.com/kipd0/kipd0-code-editor/actions/workflows/ios.yml?query=branch%3Amilestone-10-release) · [Independent IPA](https://github.com/kipd0/kipd0-code-editor/actions/workflows/ipa-only.yml?query=branch%3Amilestone-10-release)
+
+**Observed Linux results.** Swift 6.1.2 passed the literal replacement tests, GitHub contract and transport tests, preview resource and console tests, pinned SSH/SFTP and sync/build integration, and real rust-analyzer integration. The latter used rust-analyzer 1.100.1. Pinned libgit2 1.9.7 passed the bare and authenticated HTTPS repository suites. The locked release build and `server/test.py` passed Linux x86_64 helper checks for real SSH, reconnect, logs, artifacts, process cancellation and safe paths. The pinned SSH suite measured 12.02 ms median PTY enqueue-to-echo with timed polling and 0.28 ms with wakeups on the loopback host. All Swift sources parsed. Plists, workflow YAML, shell syntax and whitespace passed local checks. [Commands and device matrix](docs/ReleaseCandidate.md)
+
+**Pending acceptance.** The `efb072e` baseline main run has finished, with OpenSSH passing and iPad testing failing on persistence. The Build 10 switch activation and related persistence changes await the required macOS run. The final macOS storage, app compilation, simulator and device archive results are pending. Physical iPad/iPhone, native Files and third-party providers, SideStore and LiveContainer behavior, Termux on this revision, VoiceOver and device performance are NOT TESTED. Linux host timings measure individual operations. The last verified device IPA is the Build 09 shutdown fix. SSH Git, advanced Git conflict/stash/hunk workflows, grammar parsing and native Windows or other unverified server configurations remain outside the tested candidate coverage. Release acceptance requires owner review of the mandatory CI and device results. [Baseline main CI](https://github.com/kipd0/kipd0-code-editor/actions/runs/47319847083) · [Last verified IPA](https://github.com/kipd0/kipd0-code-editor/actions/runs/47315143762/artifacts/15831033685) · [Candidate limits](docs/ReleaseCandidate.md#compatibility-and-release-gates)
+
+### Final physical device checklist
+
+- [ ] Sign the candidate IPA and record the commit, hash, install method, iPad and iPhone OS, and server versions. Check standalone Files visibility and SideStore local IPA discovery. Record LiveContainer separately.
+- [ ] In airplane mode verify CRUD, tabs, split, search, touch and keyboard editing, Unicode/CRLF and IME, reviewed Replace All and Undo/Redo. Verify View/Files agreement after autosave, manual Save, Discard, Cancel, relaunch and a recovered conflict.
+- [ ] Commit offline, clone a disposable HTTPS remote and inspect local and cached origin history. Fetch with staged and unstaged edits and verify local bytes and HEAD. Test fast-forward, divergence and credential rejection.
+- [ ] Verify SSH host trust, terminal Ctrl+C and resize, and confirmed binary SFTP through native Files and Upload from Project. Test cancellation, duplicate refusal, provider access and LiveContainer selection separately.
+- [ ] Edit a committed Cargo project offline, sync and build the uncommitted changes, and compare the exported artifact hash with the server. Exercise unchanged sync, cache retention, diagnostics, conflict/interruption and persistent job reconnect.
+- [ ] Verify Rust Cargo path recall, approved-tab switching and closure, touch actions, launch hints, manual and optional foreground reconnect, pin change rejection and unchanged remote bytes during analysis.
+- [ ] Repeat offline and forwarded preview isolation, loopback teardown, and optional GitHub Actions and artifact export. Verify VoiceOver, text sizes, compact/resized layouts and record cold launch, 1 MiB typing/scrolling/memory and 10,000-path search measurements. [Full checklist and pass criteria](docs/ReleaseCandidate.md#physical-device-release-checklist)

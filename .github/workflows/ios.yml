@@ -78,6 +78,10 @@ jobs:
         run: |
           xcrun swiftc Workbench/FileSystem/ProjectDisk.swift Preview/PreviewResource.swift StorageTests.swift -o "$RUNNER_TEMP/storage-tests"
           "$RUNNER_TEMP/storage-tests"
+      - name: Test literal editor replacement
+        run: |
+          xcrun swiftc -warnings-as-errors Workbench/Editor/LiteralReplacement.swift EditorTests.swift -o "$RUNNER_TEMP/editor-tests"
+          "$RUNNER_TEMP/editor-tests"
       - name: Test GitHub transport on macOS
         run: GitHubTests/test.sh
       - name: Test preview resource isolation
@@ -124,9 +128,7 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild archive -project Workbench.xcodeproj -scheme Workbench -destination generic/platform=iOS -archivePath Build03.xcarchive CODE_SIGNING_ALLOWED=NO
-          mkdir Payload
-          cp -R Build03.xcarchive/Products/Applications/Workbench.app Payload/
-          ditto -c -k --keepParent Payload ../kipd0-unsigned.ipa
+          bash scripts/package-ipa.sh Build03.xcarchive ../kipd0-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
           name: kipd0-unsigned-${{ github.sha }}
