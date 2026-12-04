@@ -6,9 +6,14 @@ final class Workspace: ObservableObject {
     private let disk = ProjectDisk(documents: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0])
     @Published var projects: [Entry] = []
     @Published var recent = UserDefaults.standard.stringArray(forKey: "recent") ?? []
-    @Published var project: String?
+    let analysis = RustAnalysis()
+    @Published var project: String? {
+        didSet { if project != oldValue && analysis.active { analysis.stop() } }
+    }
     @Published var tree: [[String]: [Entry]] = [:]
-    @Published var file: [String]?
+    @Published var file: [String]? {
+        didSet { if file != oldValue && analysis.active { analysis.stop() } }
+    }
     struct Buffer {
         var text: String
         var baseline: String
@@ -67,6 +72,7 @@ final class Workspace: ObservableObject {
         for path in tabs where buffers[path]?.dirty == true { changed(path) }
     }
     private func changed(_ path: [String]) {
+        analysis.edited(path)
         if let filename = path.last, PreviewKind(filename: filename) != nil || PreviewResource.mimeType(filename) != nil {
             previewChanges.send(path)
         }
@@ -170,6 +176,7 @@ final class Workspace: ObservableObject {
         try await disk.discardDraft(path)
         objectWillChange.send()
         buffers[path] = Buffer(text: value, baseline: value, revision: (buffers[path]?.revision ?? 0) + 1)
+        analysis.edited(path)
         previewChanges.send(path)
     }
     func history(_ path: [String]) async throws -> [URL] { try await disk.history(path) }
@@ -188,6 +195,7 @@ final class Workspace: ObservableObject {
             refreshed.selection = NSRange(location: min(latest.selection.location, saved.utf16.count), length: 0)
             objectWillChange.send()
             buffers[path] = refreshed
+            analysis.edited(path)
             previewChanges.send(path)
         }
     }

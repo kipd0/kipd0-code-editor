@@ -29,6 +29,7 @@ struct WorkbenchView: View {
     @State private var gitSelection: GitSelection?
     @State private var github = false
     @State private var servers = false
+    @State private var rustTools = false
     @State private var console = false
     @State private var settings = false
     @AppStorage("explorerWidth") private var explorerWidth = 260.0
@@ -120,6 +121,7 @@ struct WorkbenchView: View {
                     .keyboardShortcut("p", modifiers: [.command, .shift])
                     Menu {
                         Button("GitHub") { github = true }
+                        Button("Rust language tools") { rustTools = true }
                         Button("Servers & Terminal") { servers = true }
                         Button("Local Commands") { console = true }
                         Button("Quick Open") { beginSearch("Quick Open") }.keyboardShortcut("p")
@@ -140,7 +142,9 @@ struct WorkbenchView: View {
         .onChange(of: phase) { phase in
             if phase == .active {
                 if model.project != nil { model.run { try await model.refreshOpenFiles() } }
-            } else { Task {
+            } else {
+                if model.analysis.active { model.analysis.stop("Analysis stopped while the app was inactive.") }
+                Task {
                 do { try await model.flushDrafts() } catch { model.error = error.localizedDescription }
             } }
         }
@@ -150,6 +154,7 @@ struct WorkbenchView: View {
             case .failure(let error): if (error as NSError).code != NSUserCancelledError { model.error = error.localizedDescription }
             }
         }
+        .sheet(isPresented: $rustTools) { AnalysisPanel(analysis: model.analysis) }
         .sheet(isPresented: $github) { GitHubDashboard(workspace: model) }
         .sheet(item: $gitSelection) { GitPanel(workspace: model, selection: $0) }
         .sheet(isPresented: $servers) { if let project = model.project { ServerManager(project: project, workspace: model) { compactExplorer = false; servers = false } } }

@@ -232,6 +232,11 @@ private struct ServerDetail: View {
                 Button("Remote Builds…") { building = true }.disabled(job != nil)
                 Button("Batch Sync…") { syncing = true }.disabled(job != nil)
             }
+            if server.shell != "PowerShell" {
+                NavigationLink("Remote Rust analysis") {
+                    AnalysisSetup(server: server, secret: secret, workspace: workspace, analysis: workspace.analysis, showEditor: showEditor)
+                }
+            }
             NavigationLink("Remote web preview") { ForwardPreview(server: server, secret: secret) }
             Section("Remote terminal") {
                 Button("New SSH Terminal") {

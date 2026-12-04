@@ -88,7 +88,8 @@ private struct TunnelPage: UIViewRepresentable {
         view.navigationDelegate = context.coordinator
         // Block external subresources before the first navigation. This web view has no app bridge.
         let rules = #"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}},{"trigger":{"url-filter":"^http://127\\.0\\.0\\.1:\#(port)/"},"action":{"type":"ignore-previous-rules"}}]"#
-        WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "forward-\(port)", encodedContentRuleList: rules) { [weak view] list, _ in
+        guard let store = WKContentRuleListStore.default() else { return view }
+        store.compileContentRuleList(forIdentifier: "kipd0-forward-preview", encodedContentRuleList: rules) { [weak view] list, _ in
             guard let view else { return }
             guard let list else { view.loadHTMLString("Preview isolation rules unavailable.", baseURL: nil); return }
             view.configuration.userContentController.add(list)

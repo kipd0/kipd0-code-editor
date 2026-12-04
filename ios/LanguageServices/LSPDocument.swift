@@ -126,3 +126,25 @@ struct LSPFrames {
         return Data("Content-Length: \(body.count)\r\n\r\n".utf8) + body
     }
 }
+
+extension LSPText {
+    static func applying(_ edits: [LSPObject], to text: String) throws -> String {
+        guard edits.count <= 2048 else { throw LSPError.invalid("Too many edits.") }
+        var replacements = [(NSRange, String)]()
+        for edit in edits {
+            guard let value = edit["range"] as? LSPObject, let replacement = edit["newText"] as? String else {
+                throw LSPError.invalid("Unsupported server edit.")
+            }
+            replacements.append((try range(value, in: text), replacement))
+        }
+        let result = NSMutableString(string: text)
+        var boundary = result.length + 1
+        for (r, replacement) in replacements.sorted(by: { $0.0.location > $1.0.location }) {
+            guard r.location < boundary, NSMaxRange(r) <= boundary else { throw LSPError.invalid("Overlapping edits.") }
+            result.replaceCharacters(in: r, with: replacement)
+            boundary = r.location
+        }
+        guard result.length <= 150_000 else { throw LSPError.invalid("Edited document exceeds analysis limit.") }
+        return result as String
+    }
+}
