@@ -25,7 +25,9 @@
 - [x] Build 09B — SSH shutdown correction passed Linux CI and all 5/5 owner-reported targeted iPad smoke checks on the corrected IPA.
 - [ ] Build 09 — full release acceptance pending: recurring simulator autosave-switch failure and extended device coverage tracked in Build 10.
 - [x] Build 10 — release candidate implementation on `milestone-10-release`.
-- [ ] Build 10 — full CI, candidate IPA and physical device acceptance pending.
+- [x] Build 10 — full CI and independent IPA succeeded at 818b629; owner reported 21/21 targeted new-feature/fix checks PASS.
+- [ ] Final release acceptance — comprehensive device regression, safety, accessibility, performance and compatibility coverage deferred until after owner-requested UI redesign.
+- [ ] Build 11 — UI redesign, separate working branch; design direction to be approved by owner before implementation.
 
 ## Implemented
 
@@ -600,3 +602,21 @@ Version 1.0 build 10 retains the iOS/iPadOS 16 deployment target and the Workben
 ### Build 10 packaging correction — 2026-12-04
 
 The candidate at `52d109f67023b270c2cc1d0610e1be8047d418e5` [independent IPA run 47324985823](https://github.com/kipd0/kipd0-code-editor/actions/runs/47324985823/job/145013715046) completed Xcode archive successfully on Xcode 16.4, then failed in the shared packaging script. Apple lipo parsed the binary path following `-verify_arch arm64` as another architecture argument (unknown architecture specification flag). Place the input binary before `-verify_arch arm64` as indicated by the runner's usage output. Preserve the arm64 architecture check, iOS platform check, plist/Files checks, WebKit overlay check, archive integrity and checksum. Both workflows use this same script; no application or helper code changes are needed. The original [full CI run 47324985554](https://github.com/kipd0/kipd0-code-editor/actions/runs/47324985554) had completed the Linux OpenSSH job successfully, including real Rust language services and helper checks. The macOS job passed Git, storage, editor replacement, GitHub transport, preview isolation and the iPad simulator tests, including the previously failing persistence test; its archive step was still pending at inspection. The corrected packaging command requires actual macOS CI validation. A packaging-script push triggers the existing full and independent IPA workflows without manual duplicate dispatch. Physical release candidate testing remains pending; no release or main merge approved.
+
+### Build 10 working checkpoint acceptance — 2026-12-04
+
+The packaging correction at `818b629e572f1c866e16c9e3e3a9980e31acd7a7` passed [independent IPA run 47328013958](https://github.com/kipd0/kipd0-code-editor/actions/runs/47328013958) and [full CI run 47328013992](https://github.com/kipd0/kipd0-code-editor/actions/runs/47328013992). Both jobs succeeded: macOS foundation 145024096810 passed Git, storage, literal editor replacement, GitHub, preview isolation, iPad simulator testing (including the previously recurring persistence failure), device archive/packaging and artifact upload; Linux OpenSSH 145024097252 passed GitHub authorization, preview console, SSH/SFTP/sync/build, real Rust language services and corrected helper integration/package. The previous packaging and simulator failures no longer reproduce in this CI run.
+
+Owner reported **21/21 Milestone 10 exclusive physical device checks PASS**, zero failed and zero untested within that targeted matrix:
+
+- Editor (4/4): Replace All review, Replace All application, touch Undo, touch Redo.
+- Persistence (5/5): autosave switch, manual Save, Discard Changes, Cancel navigation, settings persistence after relaunch.
+- Git (3/3): commit history viewer, offline commit history, fetch preserves local edits.
+- Rust analysis (7/7): direct editor controls, remembered Cargo directory, approved-tab switching retains analysis, quick reconnect, optional automatic foreground reconnect, touch Rust Actions, improved analyzer errors.
+- Files (2/2): SFTP upload from native Files picker and from Project.
+
+These are owner-reported targeted tests, not independent hardware observations. The installed IPA digest, exact device/OS and install method were not supplied. Do not infer passage of the full ReleaseCandidate.md matrix: upgrade/other device support, SideStore and LiveContainer discovery, third-party providers, extended safety and interruption cases, accessibility, performance and comprehensive end-to-end regression remain pending. Owner explicitly wants the full-project testing after UI redesign. This is a working development checkpoint, not authorization to publish version 1.0.
+
+### Build 11 — UI redesign handoff (owner-requested)
+
+Preserve Build 10 as the functional baseline. Prepare a separate `milestone-11-ui-redesign` branch from the accepted checkpoint. No UI implementation is authorized by this status update alone; agree on mockups/design direction with the owner first. The new stage is presentation, interaction and navigation redesign, not replacement of existing editor/Git/SSH/sync/build/LSP/preview backends or a new feature milestone. Preserve every working capability, existing projects, metadata, Keychain and host trust, local-first semantics, explicit remote consent, conflict/recovery protections, deployment target and existing tests. Prioritize an adaptive, touch-first iPad IDE, with compact iPhone support, accessible controls, consistent light/dark styling, clear navigation and fewer taps for common tasks. Validate each incremental change and maintain a usable IPA. Keep AGENTS.md safety, testing and checkpoint requirements; the owner-approved additional UI stage precedes final acceptance rather than changing or waiving the existing release gate. No automatic release, main merge of the redesign, or claim of full acceptance before the owner tests the final application.
