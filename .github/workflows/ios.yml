@@ -13,6 +13,11 @@ jobs:
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
+      - name: Test GitHub authorization, dispatch contracts and download isolation
+        run: |
+          swiftc -warnings-as-errors ios/GitHub/GitHubAPI.swift ios/GitHub/GitHubActions.swift \
+            ios/GitHub/GitHubCollaboration.swift ios/GitHubTests/Contract.swift -o "$RUNNER_TEMP/github-tests"
+          python3 ios/GitHubTests/transport.py "$RUNNER_TEMP/github-tests"
       - name: Test the preview console
         run: node ios/PreviewTests/console.cjs
       - name: Test pinned SSH transport and batch synchronization against disposable OpenSSH

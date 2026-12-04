@@ -37,6 +37,55 @@ struct GitHubContract {
         precondition(GitHubError.response(denied, authenticated: true).message.contains("rate limiting"))
         let forbidden = HTTPURLResponse(url: request.url!, statusCode: 403, httpVersion: nil, headerFields: nil)!
         precondition(GitHubError.response(forbidden, authenticated: true).message.contains("permissions"))
+        let dispatch = try GitHubDispatch(ref: " topic/fixture ", json: #"{"message":"hello","run":true,"count":2}"#)
+        precondition(dispatch.ref == "topic/fixture" && dispatch.inputs.count == 3)
+        for invalid in ["[]", #"{"a":{"nested":1}}"#, #"{"a":null}"#] {
+            precondition((try? GitHubDispatch(ref: "main", json: invalid)) == nil)
+        }
+        let withSecret = try? api.request(["fixture"], method: "POST", body: ["body": sample])
+        precondition(withSecret == nil)
+        let artifact = GitHubArtifact(id: 11, name: "../example/../../sample", sizeInBytes: 12, expired: false, expiresAt: nil)
+        precondition(!artifact.filename.hasPrefix(".") && !artifact.filename.contains("/"))
+        precondition((try? GitHubArtifact.checkZIP(Data("html".utf8))) == nil)
+        let zip = Data([0x50, 0x4b, 3, 4])
+        let validated = try GitHubArtifact.checkZIP(zip)
+        precondition(validated == zip)
+        let row: GitHubDiscussion = try GitHubAPI.decode(Data(#"{"number":1,"title":"pr","state":"open","pull_request":{}}"#.utf8))
+        precondition(row.pullRequest != nil)
+        if let base = CommandLine.arguments.dropFirst().first {
+            try await transport(URL(string: base)!, token: sample)
+        }
         print("GitHub request, repository, redirect and credential checks passed")
+    }
+
+    private static func transport(_ base: URL, token: String) async throws {
+        func send(_ path: String, limit: Int = 1024, redirect: Bool = false) async throws -> (Data, HTTPURLResponse) {
+            var request = URLRequest(url: base.appendingPathComponent(path))
+            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+            if path == "dispatch" { request.httpMethod = "POST" }
+            return try await GitHubAPI.transfer(request, limit: limit, allowDownloadRedirect: redirect)
+        }
+        let (body, _) = try await send("authorized")
+        precondition(body == Data("ok".utf8))
+        let (_, accepted) = try await send("dispatch")
+        precondition(accepted.statusCode == 204)
+        let (_, redirect) = try await send("redirect", redirect: true)
+        precondition(redirect.statusCode == 302)
+        let artifactURL = URL(string: redirect.value(forHTTPHeaderField: "Location")!)!
+        let (artifact, _) = try await GitHubAPI.transfer(URLRequest(url: artifactURL), limit: 1024)
+        precondition(artifact == Data([0x50, 0x4b, 3, 4]))
+        do {
+            _ = try await send("denied")
+            preconditionFailure("Expected access denial")
+        } catch let error as GitHubError {
+            precondition(error.status == 401 && !error.message.contains(token))
+        }
+        do {
+            _ = try await send("oversize", limit: 8)
+            preconditionFailure("Expected size rejection")
+        } catch let error as GitHubError {
+            precondition(error.message.contains("download limit"), error.message)
+        }
+        print("Loopback transport passed authorized GET, dispatch 204, redirect isolation, download, 401 and size limit")
     }
 }

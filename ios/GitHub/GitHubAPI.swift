@@ -5,6 +5,7 @@ import FoundationNetworking
 
 struct GitHubError: LocalizedError {
     let message: String
+    let status: Int?
     var errorDescription: String? { message }
 
     static func response(_ response: HTTPURLResponse, authenticated: Bool) -> Self {
@@ -22,14 +23,14 @@ struct GitHubError: LocalizedError {
             message = "This download is unavailable or expired. Refresh and try again."
         case 404: message = "GitHub could not find this item or the token lacks access. Check the selected repository and permissions."
         case 409: message = "GitHub cannot perform this action in the current state. Refresh first."
-        case 422: message = "GitHub rejected the request. For dispatch, check the ref, workflow_dispatch configuration and required inputs."
+        case 422: message = "GitHub rejected one or more fields or cannot perform this action in the current state."
         case 300..<400: message = "GitHub returned an unsupported redirect. Refresh the repository or download and try again."
         default: message = "GitHub returned HTTP \(response.statusCode)."
         }
-        return Self(message: message)
+        return Self(message: message, status: response.statusCode)
     }
 
-    init(message: String) { self.message = message }
+    init(message: String, status: Int? = nil) { self.message = message; self.status = status }
 }
 
 struct GitHubUser: Decodable {
@@ -97,7 +98,12 @@ struct GitHubAPI {
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
         if let body {
-            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            let data = try JSONSerialization.data(withJSONObject: body)
+            let text = String(decoding: data, as: UTF8.self)
+            guard display(text) == text else {
+                throw GitHubError(message: "Remove the access token from the GitHub request fields.")
+            }
+            request.httpBody = data
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         return request
@@ -173,7 +179,7 @@ struct GitHubAPI {
             .replacingOccurrences(of: #"\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+"#, with: "[redacted]", options: .regularExpression)
     }
 
-    private static func transfer(_ request: URLRequest, limit: Int,
+    static func transfer(_ request: URLRequest, limit: Int,
                                  allowDownloadRedirect: Bool = false) async throws -> (Data, HTTPURLResponse) {
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
