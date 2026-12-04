@@ -27,6 +27,7 @@ struct WorkbenchView: View {
     @State private var versions: [URL] = []
     @State private var importing = false
     @State private var gitSelection: GitSelection?
+    @State private var github = false
     @State private var servers = false
     @State private var console = false
     @State private var settings = false
@@ -118,6 +119,7 @@ struct WorkbenchView: View {
                     .accessibilityLabel("Command Palette")
                     .keyboardShortcut("p", modifiers: [.command, .shift])
                     Menu {
+                        Button("GitHub") { github = true }
                         Button("Servers & Terminal") { servers = true }
                         Button("Local Commands") { console = true }
                         Button("Quick Open") { beginSearch("Quick Open") }.keyboardShortcut("p")
@@ -148,6 +150,7 @@ struct WorkbenchView: View {
             case .failure(let error): if (error as NSError).code != NSUserCancelledError { model.error = error.localizedDescription }
             }
         }
+        .sheet(isPresented: $github) { GitHubDashboard(workspace: model) }
         .sheet(item: $gitSelection) { GitPanel(workspace: model, selection: $0) }
         .sheet(isPresented: $servers) { if let project = model.project { ServerManager(project: project, workspace: model) { compactExplorer = false; servers = false } } }
         .sheet(isPresented: $console) { if let project = model.project { LocalConsole(workspace: model, project: project) } }
@@ -273,6 +276,7 @@ struct WorkbenchView: View {
     private var library: some View {
         List {
             Section {
+                Button("GitHub…") { github = true }
                 Button("Clone Git Repository…") { gitSelection = GitSelection(project: nil) }
                 Button("Open External Folder…") { importing = true }
                 Button { prompt(.create([], true)) } label: { Label("New Project", systemImage: "folder.badge.plus") }

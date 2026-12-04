@@ -14,8 +14,11 @@
 - [x] Build 06 — owner-approved working checkpoint; all 16 essential physical iPad checks reported PASS; independent IPA and deterministic SSH/sync/build, Git and storage CI checks passed.
 - [ ] Build 06 — full macOS CI acceptance pending; prior simulator autosave-switch timeout remains unresolved (see handoff).
 - [x] Build 07 — Preview implementation and host checks.
-- [ ] Build 07 — Apple CI, independent IPA and physical device acceptance pending.
-- [ ] Builds 08–10 deferred
+- [x] Build 07 — independent IPA and owner-reported physical iPad acceptance (27/27 essential checks).
+- [ ] Build 07 — full CI acceptance pending. The simulator autosave-switch failure remains open.
+- [x] Build 08 — optional GitHub dashboard implementation and local contract checks.
+- [ ] Build 08 — final CI, independent IPA and physical iPad acceptance pending.
+- [ ] Builds 09–10 deferred
 
 ## Implemented
 
@@ -393,3 +396,11 @@ The client has no UI entry point at this checkpoint. Actions, collaboration, Key
 ### Actions and collaboration API checkpoint
 
 Added paged workflows, runs, latest-attempt jobs/steps, run artifacts, dispatch, cancel and reruns. Job logs filter the active credential and GitHub token patterns. Artifact ZIPs have a 64 MiB limit and stay packed for Files export. Added issue/PR browsing, creation, comments, close/reopen and release browsing/draft creation. The API rejects token-shaped content in write forms before sending. Swift 6.1.2 host checks passed with warnings as errors. A disposable loopback receiver observed the Authorization header on the API request, accepted a 204 dispatch, and verified that a redirected asset request contained no Authorization header. HTTP 401 handling, size rejection, input validation and ZIP checks passed. Full CI now runs these checks. No live workflow was dispatched in this stage. Native dashboard, Keychain, Git clone entry point and device checklist follow.
+
+### Dashboard and device handoff
+
+Open **Projects → GitHub…** or **Workspace search → GitHub**. The optional dashboard supports a scoped PAT, device-only Keychain storage and logout. Private repositories open by list or exact name and clone through the existing libgit2 path. Actions shows committed refs, workflows, runs, attempt-specific jobs and steps, completed-job logs, cancel/rerun controls and ZIP export through Files. Issues and PRs support create/comment/close/reopen, and releases support browsing and draft creation. Feature files are under `ios/GitHub/`. The workbench entry points, source registration, generic Keychain item and existing Files exporter connect the dashboard to the app. No new runtime dependency. The SSH Keychain service and account strings retain their original values.
+
+Local Linux Swift 6.1.2 passed `ios/GitHubTests/test.sh` with warnings as errors. The loopback fixture exercises acknowledgement of a 204 dispatch, direct authentication, rejected credentials, credential stripping on a signed-download-style redirect and bounded download. Input, model, redaction and ZIP contract tests passed. Preview resource isolation and console tests passed. The existing disposable bare Git remote suite passed with the Debian libgit2 runtime. An initial authenticated HTTPS regression run with that runtime failed at certificate trust; the SHA-verified repository-pinned libgit2 built with OpenSSL then passed the full HTTPS round trip, wrong-token rejection and untrusted-certificate rejection. All Swift source parsed. The Xcode project had all GitHub sources registered, and Info.plist, workflows, the device fixture and whitespace checks passed. The GitHub host suite is part of full CI on Linux and macOS.
+
+Linux offers no Xcode, SwiftUI type checking against the iOS SDK, simulator, Apple Keychain/Files runtime or physical iPad. Local SSH/sync/storage suites were not rerun. Live GitHub PAT access and the disposable workflow dispatch/download gate remain unverified. The previous independent Build 07 IPA is the last verified artifact. The final Build 08 push triggers full CI and an independent unsigned IPA. Build and test results remain pending. The simulator autosave-switch issue remains tracked for final investigation. [Device and disposable workflow checklist](docs/GitHub.md#physical-ipad-acceptance) · [Full CI](https://github.com/kipd0/kipd0-code-editor/actions/workflows/ios.yml?query=branch%3Amilestone-8-github) · [Independent IPA](https://github.com/kipd0/kipd0-code-editor/actions/workflows/ipa-only.yml?query=branch%3Amilestone-8-github)

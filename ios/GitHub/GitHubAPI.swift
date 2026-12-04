@@ -18,9 +18,11 @@ struct GitHubError: LocalizedError {
             message = "GitHub is rate limiting this connection. Wait before retrying."
         case 403 where response.value(forHTTPHeaderField: "X-GitHub-SSO") != nil:
             message = "Authorize the token for the organization’s single sign-on."
+        case 403 where !authenticated: message = "The download link was refused or expired. Refresh and try again."
         case 403: message = "GitHub denied access. Check token permissions, organization approval and repository access."
-        case 404 where !authenticated, 410:
+        case 404 where !authenticated:
             message = "This download is unavailable or expired. Refresh and try again."
+        case 410: message = "This GitHub resource is unavailable or expired."
         case 404: message = "GitHub could not find this item or the token lacks access. Check the selected repository and permissions."
         case 409: message = "GitHub cannot perform this action in the current state. Refresh first."
         case 422: message = "GitHub rejected one or more fields or cannot perform this action in the current state."
@@ -89,11 +91,13 @@ struct GitHubAPI {
 
     func request(_ path: [String], query: [URLQueryItem] = [], method: String = "GET",
                  body: [String: Any]? = nil) throws -> URLRequest {
-        guard let url = Self.url(host: "api.github.com", path: path, query: query) else {
+        guard path.allSatisfy({ display($0) == $0 }),
+              let url = Self.url(host: "api.github.com", path: path, query: query) else {
             throw GitHubError(message: "Invalid GitHub path.")
         }
         var request = URLRequest(url: url)
         request.httpMethod = method
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
@@ -155,15 +159,23 @@ struct GitHubAPI {
     }
 
     func download(_ path: [String], limit: Int) async throws -> Data {
-        let request = try request(path)
-        let (data, response) = try await Self.transfer(request, limit: limit, allowDownloadRedirect: true)
-        guard response.statusCode == 302 || response.statusCode == 307 else { return data }
-        guard let location = response.value(forHTTPHeaderField: "Location"),
-              let url = Self.downloadURL(location) else {
-            throw GitHubError(message: "GitHub returned an unsupported download URL.")
+        try await Self.downloadResponse(request(path), limit: limit, resolveRedirect: Self.downloadURL)
+    }
+
+    static func downloadResponse(_ initial: URLRequest, limit: Int,
+                                 resolveRedirect: (String) -> URL?) async throws -> Data {
+        var request = initial
+        for _ in 0..<4 {
+            let (data, response) = try await transfer(request, limit: limit, allowDownloadRedirect: true)
+            guard [302, 307].contains(response.statusCode) else { return data }
+            guard let location = response.value(forHTTPHeaderField: "Location"),
+                  let url = resolveRedirect(location) else {
+                throw GitHubError(message: "GitHub returned an unsupported download URL.")
+            }
+            // Start a fresh request without the API token, cookies or referrer.
+            request = URLRequest(url: url)
         }
-        // The signed URL is scoped to the download. Start a fresh request without GitHub headers.
-        return try await Self.transfer(URLRequest(url: url), limit: limit).0
+        throw GitHubError(message: "GitHub returned too many download redirects.")
     }
 
     static func downloadURL(_ location: String) -> URL? {

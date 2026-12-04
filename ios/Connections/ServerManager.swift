@@ -106,7 +106,7 @@ struct ServerManager: View {
 }
 
 struct ExportFile: FileDocument {
-    static let readableContentTypes = [UTType.data]
+    static let readableContentTypes = [UTType.data, .zip]
     let data: Data
     init(_ data: Data) { self.data = data }
     init(configuration: ReadConfiguration) throws {

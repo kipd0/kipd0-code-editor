@@ -14,10 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Test GitHub authorization, dispatch contracts and download isolation
-        run: |
-          swiftc -warnings-as-errors ios/GitHub/GitHubAPI.swift ios/GitHub/GitHubActions.swift \
-            ios/GitHub/GitHubCollaboration.swift ios/GitHubTests/Contract.swift -o "$RUNNER_TEMP/github-tests"
-          python3 ios/GitHubTests/transport.py "$RUNNER_TEMP/github-tests"
+        run: ios/GitHubTests/test.sh
       - name: Test the preview console
         run: node ios/PreviewTests/console.cjs
       - name: Test pinned SSH transport and batch synchronization against disposable OpenSSH
@@ -56,6 +53,8 @@ jobs:
         run: |
           xcrun swiftc Workbench/FileSystem/ProjectDisk.swift Preview/PreviewResource.swift StorageTests.swift -o "$RUNNER_TEMP/storage-tests"
           "$RUNNER_TEMP/storage-tests"
+      - name: Test GitHub transport on macOS
+        run: GitHubTests/test.sh
       - name: Test preview resource isolation
         run: |
           xcrun swiftc Preview/PreviewResource.swift PreviewTests/Resources.swift -o "$RUNNER_TEMP/preview-tests"

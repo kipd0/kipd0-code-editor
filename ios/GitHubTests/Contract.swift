@@ -59,20 +59,22 @@ struct GitHubContract {
     }
 
     private static func transport(_ base: URL, token: String) async throws {
-        func send(_ path: String, limit: Int = 1024, redirect: Bool = false) async throws -> (Data, HTTPURLResponse) {
+        func send(_ path: String, limit: Int = 1024) async throws -> (Data, HTTPURLResponse) {
             var request = URLRequest(url: base.appendingPathComponent(path))
             request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
             if path == "dispatch" { request.httpMethod = "POST" }
-            return try await GitHubAPI.transfer(request, limit: limit, allowDownloadRedirect: redirect)
+            return try await GitHubAPI.transfer(request, limit: limit)
         }
         let (body, _) = try await send("authorized")
         precondition(body == Data("ok".utf8))
         let (_, accepted) = try await send("dispatch")
         precondition(accepted.statusCode == 204)
-        let (_, redirect) = try await send("redirect", redirect: true)
-        precondition(redirect.statusCode == 302)
-        let artifactURL = URL(string: redirect.value(forHTTPHeaderField: "Location")!)!
-        let (artifact, _) = try await GitHubAPI.transfer(URLRequest(url: artifactURL), limit: 1024)
+        var initial = URLRequest(url: base.appendingPathComponent("redirect"))
+        initial.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        let artifact = try await GitHubAPI.downloadResponse(initial, limit: 1024) { location in
+            let url = URL(string: location)
+            return url?.host == base.host && url?.port == base.port ? url : nil
+        }
         precondition(artifact == Data([0x50, 0x4b, 3, 4]))
         do {
             _ = try await send("denied")

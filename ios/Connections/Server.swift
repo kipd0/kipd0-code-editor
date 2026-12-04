@@ -19,18 +19,18 @@ struct Server: Identifiable, Codable, Equatable {
         else { throw GitFailure("Enter a label, bare hostname or IP, port, username and SFTP root.") }
     }
     private var endpoint: String { "\(host.lowercased().utf8.count)/\(host.lowercased())/\(port)" }
-    var trust: ServerItem { ServerItem(service: "hosts", account: endpoint) }
-    var credential: ServerItem {
-        ServerItem(service: "credentials", account: "\(id)/\(endpoint)/\(keyAuth)/\(user)")
+    var trust: DeviceKeychainItem { DeviceKeychainItem(service: "org.kipd0.Workbench.ssh.hosts", account: endpoint) }
+    var credential: DeviceKeychainItem {
+        DeviceKeychainItem(service: "org.kipd0.Workbench.ssh.credentials", account: "\(id)/\(endpoint)/\(keyAuth)/\(user)")
     }
 }
 
-struct ServerItem {
+struct DeviceKeychainItem {
     let service: String
     let account: String
     private var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "org.kipd0.Workbench.ssh." + service, kSecAttrAccount as String: account]
+         kSecAttrService as String: service, kSecAttrAccount as String: account]
     }
     func read() throws -> Data? {
         var q = query
