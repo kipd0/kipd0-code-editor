@@ -72,7 +72,13 @@ final class PersistenceTests: XCTestCase {
         func setAutosave(_ enabled: Bool) {
             XCTAssertTrue(autosave.waitForExistence(timeout: 10))
             let value = enabled ? "1" : "0"
-            if autosave.value as? String != value { autosave.tap() }
+            if autosave.value as? String != value {
+                // Some iPadOS versions expose both the form row and the trailing native switch.
+                let nativeSwitch = autosave.switches.firstMatch
+                let control = nativeSwitch.exists ? nativeSwitch : autosave
+                XCTAssertTrue(control.isHittable && control.isEnabled, app.debugDescription)
+                control.tap()
+            }
             let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: autosave)
             XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed, app.debugDescription)
         }
@@ -94,6 +100,8 @@ final class PersistenceTests: XCTestCase {
         button("main.swift")
         XCTAssertEqual(source.value as? String, "// let answer = 42")
         button("Settings")
+        XCTAssertTrue(autosave.waitForExistence(timeout: 10))
+        XCTAssertEqual(autosave.value as? String, "0", app.debugDescription)
         setAutosave(true)
         button("Done")
     }

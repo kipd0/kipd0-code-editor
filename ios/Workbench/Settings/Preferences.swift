@@ -10,11 +10,8 @@ struct Preferences: View {
     var body: some View {
         NavigationStack {
             Form {
-                LabeledContent("Autosave") {
-                    Toggle("Autosave", isOn: $workspace.autosaveEnabled)
-                        .labelsHidden()
-                        .accessibilityIdentifier("settings.autosave")
-                }
+                Toggle("Autosave", isOn: $workspace.autosaveEnabled)
+                    .accessibilityIdentifier("settings.autosave")
                 Stepper("Autosave delay · \(workspace.autosaveDelay) s", value: $workspace.autosaveDelay, in: 1...30)
                     .disabled(!workspace.autosaveEnabled)
                 Picker("Appearance", selection: $appearance) {
