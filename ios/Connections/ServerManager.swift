@@ -46,7 +46,9 @@ struct ServerManager: View {
     @Environment(\.dismiss) private var dismiss
     let project: String
     let workspace: Workspace
-    init(project: String, workspace: Workspace) {
+    let showEditor: () -> Void
+    init(project: String, workspace: Workspace, showEditor: @escaping () -> Void) {
+        self.showEditor = showEditor
         self.project = project
         self.workspace = workspace
         _saved = AppStorage(wrappedValue: Data(), "servers.v1." + project)
@@ -56,7 +58,7 @@ struct ServerManager: View {
             List {
                 if !error.isEmpty { Text(error).foregroundStyle(.red) }
                 ForEach(servers) { server in
-                    NavigationLink { ServerDetail(server: server, workspace: workspace, project: project) } label: {
+                    NavigationLink { ServerDetail(server: server, workspace: workspace, project: project, showEditor: showEditor) } label: {
                         VStack(alignment: .leading) {
                             Text(server.label)
                             Text("\(server.user)@\(server.host) · \(server.port)").font(.caption)
@@ -103,7 +105,7 @@ struct ServerManager: View {
     }
 }
 
-private struct ExportFile: FileDocument {
+struct ExportFile: FileDocument {
     static let readableContentTypes = [UTType.data]
     let data: Data
     init(_ data: Data) { self.data = data }
@@ -196,6 +198,7 @@ private struct ServerDetail: View {
     let server: Server
     let workspace: Workspace
     let project: String
+    let showEditor: () -> Void
     @State private var secret = ""
     @State private var status = ""
     @State private var job: Task<Void, Never>?
@@ -211,6 +214,7 @@ private struct ServerDetail: View {
     @State private var filename = ""
     @State private var pending: PendingUpload?
     @State private var sessions: [RemoteTerminal] = []
+    @State private var building = false
     @State private var syncing = false
     @State private var presented: RemoteTerminal?
     @State private var sequence = 0
@@ -225,6 +229,7 @@ private struct ServerDetail: View {
                 if !status.isEmpty { Text(status).textSelection(.enabled) }
             }
             Section("Synchronization") {
+                Button("Remote Builds…") { building = true }.disabled(job != nil)
                 Button("Batch Sync…") { syncing = true }.disabled(job != nil)
             }
             Section("Remote terminal") {
@@ -242,6 +247,9 @@ private struct ServerDetail: View {
             }
             files.disabled(job != nil)
         }.navigationTitle(server.label)
+        .sheet(isPresented: $building) {
+            SyncPanel(workspace: workspace, project: project, server: server, secret: $secret, builds: true, showEditor: showEditor)
+        }
         .sheet(isPresented: $syncing) {
             SyncPanel(workspace: workspace, project: project, server: server, secret: $secret)
         }

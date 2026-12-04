@@ -76,9 +76,176 @@ private struct Integration {
         try conflicts(f)
         try interruptions(f)
         try verification(f)
+        try resetHistory(f)
         try boundaries(f)
+        try buildGate(f)
+        try rustProfile(f)
         try slow(f)
         print("PASS production synchronization over verified OpenSSH/SFTP")
+    }
+
+    static func buildGate(_ f: Fixture) throws {
+        let source = f.root.appendingPathComponent("build-local")
+        try f.put(source, "Main.java", "class Main { public static void main(String[] args) { System.exit(17); } }")
+        let policy = try SyncPolicy(verifyUnchanged: true)
+        let remote = f.parent.appendingPathComponent("build's gate")
+        try f.put(remote, "target/cache", "retain")
+        var client: OpaquePointer?
+        try f.session(folder: remote.lastPathComponent, policy: policy, local: source, report: { _, c in client = c }) { engine in
+            let reviewed = try engine.preview()
+            try engine.withBuildSnapshot(reviewed, choices: []) { digest in
+                try require(digest.count == 64)
+                guard let client else { throw SyncFailure("Missing SSH session") }
+                let profile = BuildProfile(directory: "", command: "test -n \"$BUILD_HOME\" && java -m jdk.compiler/com.sun.tools.javac.Main -d target Main.java && java -cp target Main",
+                                           environment: "BUILD_HOME=HOME")
+                let output = BuildOutput()
+                let command = try profile.invocation(root: remote.path, windows: false)
+                try require(try output.execute(client: client, command: command, terminal: true) == 17)
+                let data = NSMutableData()
+                let error = ws_files(client, f.parent.path, remote.lastPathComponent + "/target/Main.class", Int32(WS_GET),
+                                     nil, 0, nil, { context, bytes, count, _ in
+                    Unmanaged<NSMutableData>.fromOpaque(context!).takeUnretainedValue().append(bytes!, length: count)
+                }, Unmanaged.passUnretained(data).toOpaque())
+                try require(error == nil)
+                try require(try data as Data == f.read(remote, "target/Main.class"))
+                // Observe output while exec is still blocked, then interrupt its foreground job.
+                let interrupted = BuildOutput()
+                let observer = DispatchGroup()
+                observer.enter()
+                DispatchQueue.global().async {
+                    defer { observer.leave() }
+                    var observed = ""
+                    for _ in 0..<150 {
+                        if let tail = interrupted.display() { observed = tail }
+                        if observed.contains("READY") { interrupted.interrupt(); return }
+                        Thread.sleep(forTimeInterval: 0.02)
+                    }
+                }
+                let started = ProcessInfo.processInfo.systemUptime
+                let interruptCode = try interrupted.execute(client: client, command: "trap 'exit 42' INT; echo READY; sleep 8; exit 99", terminal: true)
+                observer.wait()
+                try require(interruptCode == 42 && ProcessInfo.processInfo.systemUptime - started < 6, "foreground interrupt")
+
+            }
+            try f.put(source, "Main.java", "class Main {\n broken syntax here\n}")
+            let invalid = try engine.preview()
+            try engine.withBuildSnapshot(invalid, choices: []) { _ in
+                guard let client else { throw SyncFailure("Missing SSH session") }
+                let output = BuildOutput()
+                let profile = BuildProfile(directory: "", command: "java -m jdk.compiler/com.sun.tools.javac.Main Main.java", environment: "")
+                let command = try profile.invocation(root: remote.path, windows: false)
+                try require(try output.execute(client: client, command: command, terminal: true) != 0)
+                let hits = BuildLocation.parse(output.display() ?? "", root: remote.path, directory: "", parser: "Java")
+                try require(hits.contains(BuildLocation(path: "Main.java", line: 2)))
+            }
+            try f.put(remote, "Main.java", "conflict")
+            let conflict = try engine.preview()
+            var ran = false
+            try rejects("unresolved conflict") {
+                try engine.withBuildSnapshot(conflict, choices: []) { _ in ran = true }
+            }
+            try rejects("stale build review") {
+                try engine.withBuildSnapshot(reviewed, choices: []) { _ in ran = true }
+            }
+            try f.remove(remote, "Main.java")
+            try f.fm.createSymbolicLink(at: remote.appendingPathComponent("Main.java"), withDestinationURL: f.root)
+            let masked = try engine.preview()
+            try rejects("symlink masks saved source") {
+                try engine.withBuildSnapshot(masked, choices: []) { _ in ran = true }
+            }
+            try require(!ran)
+            try require(try f.read(remote, "target/cache") == Data("retain".utf8))
+        }
+        let rust = BuildLocation.parse("  \u{1B}[34m-->\u{1B}[0m src/main.rs:7:3", root: remote.path, directory: "crate", parser: "Rust")
+        try require(rust == [BuildLocation(path: "crate/src/main.rs", line: 7)])
+        try require(BuildLocation.parse("--> ../escape.rs:1:1", root: remote.path, directory: "", parser: "Rust").isEmpty)
+        try rejects("unsafe working directory") {
+            _ = try BuildProfile(directory: "../escape", command: "exit", environment: "").invocation(root: remote.path, windows: false)
+        }
+        try rejects("invalid environment reference") {
+            _ = try BuildProfile(directory: "", command: "exit", environment: "KEY=BAD;exit").invocation(root: remote.path, windows: false)
+        }
+        let windows = BuildProfile(directory: "sub folder", command: "exit 23", environment: "ALIAS=VALUE")
+        let script = try windows.invocation(root: "/C:/work/tree’s", windows: true)
+        let encoded = script.components(separatedBy: " ").last ?? ""
+        let decoded = Data(base64Encoded: encoded).flatMap { String(data: $0, encoding: .utf16LittleEndian) }
+        let literal = Data("C:/work/tree’s/sub folder".utf8).base64EncodedString()
+        try require(decoded?.contains(literal) == true && decoded?.contains("exit 23") == true)
+        let windowsLocation = BuildLocation.parse("C:\\work\\tree\\Main.java:2: error", root: "/C:/work/tree", directory: "", parser: "Java")
+        try require(windowsLocation == [BuildLocation(path: "Main.java", line: 2)])
+        let diagnostic = BuildLocation(path: "Main.java", line: 2)
+        try require(try diagnostic.selection(in: "🌱\r\nnext").location == 4)
+        try require(try diagnostic.selection(in: "line\n").location == 5)
+        try rejects("stale diagnostic after removal of newline") { _ = try diagnostic.selection(in: "line") }
+        print("PASS streamed javac diagnostic, safe local Rust/Java line mapping and SFTP class file retrieval")
+        print("PASS verified remote compile, exit status, cache retention and failed-sync build gate")
+    }
+
+    static func rustProfile(_ f: Fixture) throws {
+        guard let compiler = ProcessInfo.processInfo.environment["BUILD_TEST_RUSTC"], compiler.hasPrefix("/") else {
+            throw SyncFailure("Set BUILD_TEST_RUSTC to the loopback server's rustc executable.")
+        }
+        let source = f.root.appendingPathComponent("rust-local")
+        let remote = f.parent.appendingPathComponent("rust-project")
+        try f.put(source, "crate/lib.rs", "pub fn answer() -> u32 { 42 }")
+        try f.put(remote, "crate/target/sentinel", "keep")
+        let key = "test.rust-history." + UUID().uuidString
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+        var settings = BuildSettings()
+        settings.directory = "crate"
+        let rustc = "'" + compiler.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
+        settings.build = rustc + " --crate-type lib --emit metadata -o target/lib.rmeta lib.rs"
+        settings.test = "test -s target/lib.rmeta"
+        settings.run = "echo foreground; exit 23"
+        let full = try SyncPolicy(verifyUnchanged: true)
+        var client: OpaquePointer?
+        try f.session(folder: "rust-project", policy: full, local: source, report: { _, c in client = c }) { engine in
+            for (action, code) in [(BuildAction.build, 0), (.test, 0), (.run, 23)] {
+                let plan = try engine.preview()
+                guard let client else { throw SyncFailure("Missing session") }
+                let output = BuildOutput()
+                let record = try settings.execute(action, profileName: "Rust", plan: plan, choices: [], engine: engine,
+                                                  client: client, windows: false, output: output, historyKey: key) {}
+                try require(record.result == "Exit " + String(code), output.display() ?? record.result)
+            }
+            let records = try JSONDecoder().decode([BuildRecord].self, from: UserDefaults.standard.data(forKey: key)!)
+            try require(records.count == 3 && Set(records.map(\.snapshot)).count == 1)
+            try require(records.allSatisfy { $0.duration != nil && $0.profile == "Rust" })
+            try f.put(source, "crate/lib.rs", "pub fn answer() -> u32 { missing }")
+            let plan = try engine.preview()
+            guard let client else { throw SyncFailure("Missing session") }
+            let output = BuildOutput()
+            let error = try settings.execute(.build, profileName: "Rust", plan: plan, choices: [], engine: engine,
+                                             client: client, windows: false, output: output, historyKey: key) {}
+            let log = output.display() ?? ""
+            try require(error.result == "Exit 1" && error.snapshot != records[0].snapshot, log)
+            try require(BuildLocation.parse(log, root: remote.path, directory: "crate", parser: "Rust")
+                .contains(BuildLocation(path: "crate/lib.rs", line: 1)), log)
+        }
+        try f.put(source, "crate/lib.rs", "pub fn answer() -> u32 { 43 }")
+        var started = false, cut = false
+        let before = UserDefaults.standard.data(forKey: key)
+        try f.session(folder: "rust-project", policy: full, local: source, report: { message, c in
+            client = c
+            if message == "Verifying upload · crate/lib.rs" { cut = true; ws_cancel(c) }
+        }) { engine in
+            let plan = try engine.preview()
+            try rejects("start after failed transfer") {
+                _ = try settings.execute(.build, profileName: "Rust", plan: plan, choices: [], engine: engine,
+                                         client: client!, windows: false, output: BuildOutput(), historyKey: key) { started = true }
+            }
+        }
+        try f.session(folder: "rust-project", policy: full, local: source) { engine in
+            let pending = try engine.preview()
+            try require(pending.pending != nil)
+            try rejects("build while recovery unresolved") {
+                try engine.withBuildSnapshot(pending, choices: []) { _ in started = true }
+            }
+            try engine.recover(pending)
+        }
+        try require(cut && !started && before == UserDefaults.standard.data(forKey: key))
+        try require(try f.read(remote, "crate/target/sentinel") == Data("keep".utf8))
+        print("PASS real Rust build/test/run profile, source snapshots, compiler error mapping and durable history")
     }
 
     static func manifests(_ f: Fixture) throws {
@@ -222,6 +389,8 @@ private struct Integration {
         try f.session { engine in
             let interrupted = try engine.preview()
             try require(interrupted.pending?.path == b)
+            try rejects("reset while interrupted") { try engine.resetHistory() }
+            try require(try engine.preview().pending == interrupted.pending)
             try engine.recover(interrupted)
             let retry = try engine.preview()
             try require(retry.rows.first { $0.path == a }?.action == .unchanged)
@@ -263,6 +432,51 @@ private struct Integration {
             try require(try engine.preview().rows.first { $0.path == b }?.action == .conflict)
         }
         print("PASS socket cancellation mid-file, checkpointed retry, capture-gap restoration, concurrent writer preserves both versions")
+    }
+
+    static func resetHistory(_ f: Fixture) throws {
+        let local = f.root.appendingPathComponent("reset-local")
+        let remote = f.parent.appendingPathComponent("reset-project")
+        try f.put(local, "cargo.toml", "manifest")
+        try f.put(local, "unchanged.txt", "same")
+        try f.put(local, "edited.txt", "local")
+        try f.put(remote, "server-only", "keep")
+        for profile in ["reset-profile", "other-profile"] {
+            try f.session(folder: "reset-project", profile: profile, local: local) { engine in
+                _ = try engine.apply(engine.preview(), choices: [])
+                try require(try engine.store.load().baseline.count == 3)
+            }
+        }
+        // A stale case-only name in the baseline blocks preview even after
+        // the old remote name is removed. Reset must work without a preview.
+        try f.fm.moveItem(at: local.appendingPathComponent("cargo.toml"), to: local.appendingPathComponent("Cargo.toml"))
+        try f.remove(remote, "cargo.toml")
+        try f.put(remote, "edited.txt", "remote edit")
+        try f.session(folder: "reset-project", profile: "reset-profile", local: local) { engine in
+            try rejects("stale case-only baseline") { _ = try engine.preview() }
+            try engine.resetHistory()
+            try require(try engine.store.load().baseline.isEmpty)
+            try require(engine.files.payload == (0, 0), "reset transferred file payload")
+        }
+        try f.session(folder: "reset-project", profile: "other-profile", local: local) { engine in
+            try require(try engine.store.load().baseline["cargo.toml"] != nil)
+        }
+        try f.session(folder: "reset-project", profile: "reset-profile", local: local) { engine in
+            let plan = try engine.preview()
+            try require(plan.rows.first { $0.path == "Cargo.toml" }?.action == .upload)
+            try require(plan.rows.first { $0.path == "unchanged.txt" }?.action == .identical)
+            try require(plan.rows.first { $0.path == "edited.txt" }?.action == .conflict)
+            try require(plan.rows.first { $0.path == "server-only" }?.action == .remoteOnly)
+            try require(plan.rows.allSatisfy { $0.baseline == nil })
+            try require(try f.read(local, "Cargo.toml") == Data("manifest".utf8))
+            try require(try f.read(remote, "edited.txt") == Data("remote edit".utf8))
+            try require(try f.read(remote, "server-only") == Data("keep".utf8))
+            try require(!f.exists(remote, "Cargo.toml"))
+            try f.put(remote, "cargo.toml", "real collision")
+            try engine.resetHistory()
+            try rejects("real collision after reset") { _ = try engine.preview() }
+        }
+        print("PASS scoped history reset, stale case-only baseline, first-sync conflict protection and genuine collision rejection")
     }
 
     static func verification(_ f: Fixture) throws {

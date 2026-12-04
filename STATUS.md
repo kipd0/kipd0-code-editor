@@ -10,7 +10,9 @@
 - [x] Build 05 — manual batch synchronization implemented and tested on Linux.
 - [x] Build 05 — owner-approved working checkpoint; 9/9 essential physical iPad checks reported PASS, independent IPA and Linux SSH/sync CI passed (different revisions; see handoff).
 - [ ] Build 05 — full CI acceptance pending: persistent simulator autosave UI test failure; detailed device recovery integrity coverage outstanding.
-- [ ] Build 06 — remote builds, authorized next milestone; implementation pending.
+- [x] Build 06 — remote build implementation and local OpenSSH integration tests.
+- [x] Build 06 — owner-approved working checkpoint; all 16 essential physical iPad checks reported PASS; independent IPA and deterministic SSH/sync/build, Git and storage CI checks passed.
+- [ ] Build 06 — full macOS CI acceptance pending; prior simulator autosave-switch timeout remains unresolved (see handoff).
 - [ ] Builds 07–10 deferred
 
 ## Implemented
@@ -289,3 +291,46 @@ Owner reported **9/9 essential physical iPad checks PASS** using the Build 05 IP
 - [Full CI](https://github.com/kipd0/kipd0-code-editor/actions/runs/47181682324) remains RED: [foundation job](https://github.com/kipd0/kipd0-code-editor/actions/runs/47181682324/job/144522383829) failed at Test on iPad. `PersistenceTests.testEditSaveAndRestore` timed out at line 77 while waiting for the autosave switch value; `testGitWorkingAndStagedDiff` passed (1 of 2 simulator tests passed). The previous Build 04 physical manual-save checks passed, but this does not prove an automation-only failure. Keep the test and investigate before release; any real save/recovery regression or security/data-safety failure remains a blocker.
 
 Owner authorizes merging this working checkpoint into main and creating `milestone-6-remote-builds` from the resulting main. This is not full CI/release acceptance. Defer LiveContainer-specific compatibility work and unresolved simulator UI investigation to the final testing/polish milestone unless real functionality or data safety is affected. No test is disabled. Build 06 must implement the remote build workflow in AGENTS.md, preserve sync protections, prevent compilation after failed/unresolved sync, retain build caches, stream output and report exit status, and retrieve explicitly selected build artifacts safely. Follow the incremental checkpoint and no-CI-wait handoff rules. No later milestone implementation is authorized by this checkpoint.
+
+## Build 06 · Remote builds
+
+### Verified synchronization checkpoint
+
+The command gate holds the workspace lock from reviewed batch application through SSH execution. It requires full remote hashing, an empty recovery journal, resolved decisions, no masked source and a final matching source manifest. The snapshot hashes the ordered included source paths and contents. Ordinary sync retains its opt-in verification and default conflict choices.
+
+Local Swift 6.1.2, patched pinned libssh2 and disposable OpenSSH passed `ios/SyncTests/test.sh`, including remote Java compilation and execution (observed exit 17), cache retention, refusal after unresolved conflict or stale review, and the existing transfer, recovery and SSH tests. The first local run caught a change to the ordinary symlink preview classification. The corrected implementation preserves its excluded row and separately flags the masked build source. Profile UI, output, artifacts, navigation and device acceptance are pending at this checkpoint.
+
+At task start the main merge CI was running. On the preceding Build 05 code the Linux SSH/sync job and independent IPA passed. The simulator autosave-switch timeout remained open as documented above.
+
+### Command runner checkpoint
+
+Resumed the existing checkout with local and remote HEAD both at `06bc141`. Recovered the command runner, tests, project registration, workbench integration and device guide from the working tree. The Build 05 merge run has since finished. Its OpenSSH job passed and its foundation job failed at Test on iPad. [Merge CI](https://github.com/kipd0/kipd0-code-editor/actions/runs/47191523028)
+
+The production command runner now generates working-directory and environment setup for POSIX and native PowerShell, streams a bounded log, delivers foreground interrupts, records confirmed exit codes or unknown outcomes, and persists bounded history. Local `ios/SyncTests/test.sh` passed with Swift 6.1.2, the pinned transport, a disposable OpenSSH endpoint, Java 21 and Rust 1.85.1. Tests compiled Rust and Java, retrieved the Java class through SFTP, matched compiler errors to source lines, observed live output before interrupting a foreground job, checked the recorded exit and exercised Build/Test/Run with a retained cache. They also checked that a failed transfer and pending recovery never entered the command callback. PowerShell command encoding and Windows path mapping passed host checks. Windows server execution and Apple UI verification are pending. The final stage connects these operations to the app and supplies the device checklist.
+
+### App and device handoff
+
+On `milestone-6-remote-builds`, the sync gate is checkpoint `06bc141` and the tested command runner is `36d5feb`. Open **Servers & Terminal → server → Remote Builds**. Named profiles store working directory, build/test/run commands, references to server environment variables, explicit artifact paths and the diagnostic parser for this project and server. Save locally, preview, review conflicts/deletions, then confirm the chosen command. Build mode requires full verification. The shared workspace lock covers the active SSH command. No clean step is added by the app.
+
+The panel streams the latest 64 KiB of combined terminal output. It retains 30 history records with profile, action, remote root, source snapshot, start, duration and outcome. An interrupted connection can leave the server process running and its exit unknown. Diagnostic links open included local source files at their reported line. Export downloads a selected regular file up to 8 MiB and compares its bytes against a second SFTP hash before presenting Files. Artifacts are read from the current workspace. Outputs and remote-only files can change after a build.
+
+**Local verification.** The full local OpenSSH suite uses the pinned, patched libssh2 build described in `.github/workflows/ios.yml`, Swift 6.1.2, Java 21 and Rust 1.85.1. Run `ios/SyncTests/test.sh` with the pinned library paths and Python dependencies from that job. Set `BUILD_TEST_RUSTC` to the absolute loopback compiler path when it differs from the local PATH. The suite exercises the existing sync/SSH cases, foreground interruption, Rust build/test/run, real Java class export, compiler failures, snapshot/history, cache retention and failed-sync refusal. The final navigation checks include UTF-16 offsets, CRLF and stale line numbers. All Swift sources passed frontend parsing and the Xcode project passed property-list parsing. Linux lacks Xcode, SwiftUI execution and physical iOS devices.
+
+**Changed areas.** The gate and panel are in `ios/Sync/`. Command construction, output, diagnostics and history are in `ios/Build/RemoteBuild.swift`. The SSH exec mode and server entry point are in `ios/Connections/`. The editor handoff is in `ios/Workbench/WorkbenchView.swift`. Other changes cover Xcode source registration, `ios/SyncTests/`, the independent IPA branch filter, this status and the manual guide.
+
+**Owner acceptance pending.** Sign the independent IPA for the final commit and follow the device checklist. Record device, server, commit and each result, including Files export, tap-to-line navigation, cache retention, interruption, dirty-buffer safety and regression checks. Native Windows, macOS, WSL, Termux and physical iPad/iPhone execution need verification on this revision. No Build 06 IPA or final CI result was verified locally. The last verified independent IPA is the Build 05 artifact linked above. [Device checklist](docs/RemoteBuilds.md#device-acceptance) · [Full CI](https://github.com/kipd0/kipd0-code-editor/actions/workflows/ios.yml?query=branch%3Amilestone-6-remote-builds) · [Independent unsigned IPA](https://github.com/kipd0/kipd0-code-editor/actions/workflows/ipa-only.yml?query=branch%3Amilestone-6-remote-builds)
+
+
+### Build 06 physical iPad acceptance and checkpoint handoff — 2026-12-04
+
+The owner reported **16/16 essential physical iPad checks PASS**, zero failed, and authorized updating this record, merging the working checkpoint into main and creating the Build 07 branch. These are owner-reported results, not independently observed hardware tests. The exact installed IPA hash, server OS/toolchain and device model were not supplied. The latest available successful independent IPA is for `8bd0ae2145dd4cccbdae03003744a6417c79d616` ([IPA-only run](https://github.com/kipd0/kipd0-code-editor/actions/runs/47271779193), [artifact](https://github.com/kipd0/kipd0-code-editor/actions/runs/47271779193/artifacts/15811970430)); the preceding `88bb8ac96a24e26cfbce3c65db1278e3ad71f8c9` also has a successful independent IPA. Do not infer which binary was tested.
+
+- Compilation and execution (4/4): first build, run, test, live output.
+- Synchronization (3/3): unchanged build, offline editing, cache preservation.
+- Compilation errors (3/3): error detection, error navigation, recovery.
+- Artifacts and persistence (3/3): artifact export, build history, profile persistence.
+- Cancellation and safety (3/3): cancel command, connection loss, conflict protection.
+
+**CI independently inspected:** latest full run [47271779235](https://github.com/kipd0/kipd0-code-editor/actions/runs/47271779235) at `8bd0ae2` was still in progress at verification. The Linux OpenSSH job passed; the macOS job had passed pinned libgit2 preparation, disposable Git integration and storage tests, with SSH preparation and simulator testing not yet complete. The independent device archive and artifact upload succeeded. The preceding full run [47259845573](https://github.com/kipd0/kipd0-code-editor/actions/runs/47259845573) passed OpenSSH and deterministic Git/storage checks; the simulator `PersistenceTests.testEditSaveAndRestore` failed at line 77 on the same autosave-switch wait as Build 05, while the other simulator test passed. This is an unresolved UI failure, not proven automation-only. Keep full CI enabled and investigate before release; actual data loss, save/recovery regressions, or security failures remain blockers. Do not mark full CI passed until verified.
+
+The latest commit also implements owner-requested scoped Reset Sync History in Batch Sync and Remote Builds; its Linux integration coverage passed in the latest OpenSSH job, including stale case-only baseline reset and refusal while recovery is pending. This specific UI action was not among the 16 reported physical tests. Remaining device coverage includes the extended RemoteBuilds.md cases (artifact hash and rejection cases, dirty/stale/recovery gates, concurrent operations, nested paths, additional profile/server switching, full regression checks) and cross-platform/physical iPhone execution. No full release acceptance is claimed. The owner authorizes checkpoint advancement under the previously documented device-first policy. Build 07 is Preview (offline HTML/CSS/JS, console, isolated preview, split/fullscreen and feasible secondary formats); do not proceed beyond that scope. Preserve existing behavior and mandatory tests. Retain all milestone branches.

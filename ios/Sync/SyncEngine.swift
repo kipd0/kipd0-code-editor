@@ -92,6 +92,24 @@ final class SyncStore {
         }
     }
 
+    // Clear only this endpoint's history under the existing workspace lease.
+    // A journal must never be discarded, even if it cannot be decoded.
+    func resetHistory() throws {
+        let fm = FileManager.default
+        guard !(try fm.contentsOfDirectory(atPath: directory.path)).contains(journal.lastPathComponent) else {
+            throw SyncFailure("Recover the interrupted transfer before resetting sync history.")
+        }
+        let retired = directory.deletingLastPathComponent()
+            .appendingPathComponent(".reset-" + UUID().uuidString, isDirectory: true)
+        // Rename on the same filesystem so a crash cannot leave a partly reset baseline.
+        guard rename(directory.path, retired.path) == 0 else {
+            throw SyncFailure("Cannot reset sync history. No project files were changed.")
+        }
+        shards.removeAll()
+        defer { try? fm.removeItem(at: retired) }
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
     func begin(_ tx: SyncTransaction) throws {
         try JSONEncoder().encode(tx).write(to: journal, options: .atomic)
     }
@@ -119,6 +137,11 @@ struct SyncEngine {
 
     func preview() throws -> SyncPlan {
         try SyncManifest(files: files, policy: policy, report: report).preview(scope: store.scope, state: store.load())
+    }
+
+    func resetHistory() throws {
+        try files.checkCancellation()
+        try store.resetHistory()
     }
 
     func apply(_ approved: SyncPlan, choices: Set<String>) throws -> SyncResult {
@@ -165,6 +188,27 @@ struct SyncEngine {
             else { result.uploaded += 1; result.bytes += row.bytes }
         }
         return result
+    }
+
+    /// Hold the same workspace lease through verification and SSH execution.
+    func withBuildSnapshot<T>(_ plan: SyncPlan, choices: Set<String>, execute: (String) throws -> T) throws -> T {
+        guard policy.verifyUnchanged, plan.pending == nil,
+              !plan.rows.contains(where: { $0.masksSource || $0.action == .blocked || ($0.needsChoice && !choices.contains($0.path)) }) else {
+            throw SyncFailure("Full verification and resolution of every conflict and deletion are required to build.")
+        }
+        _ = try apply(plan, choices: choices)
+        let verified = try preview()
+        func sources(_ plan: SyncPlan) -> [[String]] {
+            plan.rows.compactMap { row in row.local.map { [row.path, $0] } }
+        }
+        guard verified.pending == nil, verified.rows.allSatisfy({
+            !$0.masksSource && [.identical, .excluded, .remoteOnly].contains($0.action)
+        }), sources(verified) == sources(plan) else {
+            throw SyncFailure("The source snapshot changed. Preview again before building.")
+        }
+        let digest = syncDigest(try JSONEncoder().encode(sources(verified)))
+        try files.checkCancellation()
+        return try withExtendedLifetime(store) { try execute(digest) }
     }
 
     private func mutate(_ row: SyncRow, state: inout SyncState, progress: @escaping (Int) -> Void) throws {
