@@ -16,24 +16,39 @@ struct ForwardPreview: View {
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
-        VStack {
+        VStack(spacing: 0) {
             if let local {
-                Text("127.0.0.1:\(local) → \(server.label):\(destination)").font(.caption)
+                LabeledContent("Forwarding", value: "127.0.0.1:\(local) → \(server.label):\(destination)")
+                    .font(.caption.monospaced())
+                    .workbenchFooter()
                 TunnelPage(port: local)
             } else {
-                Text("Forward a web service listening on the SSH server’s loopback address.")
-                TextField("Remote port", text: $destination).keyboardType(.numberPad).disabled(
-                    session != nil)
+                Form {
+                    Section {
+                        TextField("Remote port", text: $destination)
+                            .keyboardType(.numberPad)
+                            .disabled(session != nil)
+                        if session == nil { Button("Start Forwarded Preview", action: start) }
+                    } header: {
+                        Text(server.label)
+                    } footer: {
+                        Text("The web service must listen on the SSH server’s loopback address.")
+                    }
+                    .workbenchRow()
+                }
             }
-            if !status.isEmpty { Text(status) }
-            if session != nil {
-                Button("Stop forwarding", action: stop)
-            } else {
-                Button("Start forwarded preview", action: start)
+        }
+        .workbenchList()
+        .navigationTitle("Remote Web Preview")
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if session != nil || !status.isEmpty {
+                WorkbenchOperationFooter(message: status.isEmpty ? "Forwarding active" : status,
+                                         inProgress: session != nil && local == nil,
+                                         cancelTitle: "Stop Forwarding", cancel: session == nil ? nil : stop)
             }
-        }.padding().navigationTitle("Remote web preview")
-            .onDisappear(perform: stop)
-            .onChange(of: phase) { if $0 != .active { stop() } }
+        }
+        .onDisappear(perform: stop)
+        .onChange(of: phase) { if $0 != .active { stop() } }
     }
     private func stop() {
         session = nil

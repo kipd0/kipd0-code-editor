@@ -9,6 +9,8 @@ struct GitPanel: View {
     @ObservedObject var workspace: Workspace
     let selection: GitSelection
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.workbenchPalette) private var palette
     @State private var snapshot: GitSnapshot?
     @State private var projectName = ""
     @State private var login = GitLogin()
@@ -34,21 +36,31 @@ struct GitPanel: View {
                 if let project = selection.project {
                     if let snapshot {
                         if snapshot.initialized {
-                            NavigationLink("Commit History") {
-                                GitHistoryView(workspace: workspace, project: project, branches: snapshot.branches,
-                                               trackingBranches: snapshot.trackingBranches)
+                            Section {
+                                WorkbenchScreenRow(title: project, detail: branchDescription(snapshot), symbol: "arrow.triangle.branch")
+                                NavigationLink {
+                                    GitHistoryView(workspace: workspace, project: project, branches: snapshot.branches,
+                                                   trackingBranches: snapshot.trackingBranches)
+                                } label: {
+                                    WorkbenchScreenRow(title: "Commit History", symbol: "clock.arrow.circlepath")
+                                }
                             }
+                            .workbenchRow()
                             changes(snapshot)
                             branches(snapshot)
                             remote(snapshot)
                         } else {
-                            Button("Initialize Repository") { edit(.initialize, "Initialized repository.") }
+                            Section {
+                                WorkbenchScreenRow(title: project, detail: "No Git repository", symbol: "folder")
+                                Button("Initialize Repository") { edit(.initialize, "Initialized repository.") }
+                            }
+                            .workbenchRow()
                         }
                     } else {
-                        Button("Read Repository") { run { try await refresh(project) } }
+                        Button("Read Repository") { run { try await refresh(project) } }.workbenchRow()
                     }
                 } else {
-                    Section("Destination in Projects") { TextField("New project name", text: $projectName) }
+                    Section("Destination in Projects") { TextField("New project name", text: $projectName) }.workbenchRow()
                     connection
                     Button("Clone Repository") {
                         run(transfer: true) {
@@ -57,25 +69,21 @@ struct GitPanel: View {
                             try await workspace.refreshProjects()
                             dismiss()
                         }
-                    }.disabled(projectName.isEmpty || login.url.isEmpty)
-                }
-            }
-            .disabled(operation != nil)
-            .safeAreaInset(edge: .bottom) {
-                if operation != nil {
-                    HStack {
-                        ProgressView()
-                        Text("Working…")
-                        Spacer()
-                        if transferring { Button("Cancel transfer") { operation?.cancel() } }
                     }
-                        .padding().background(.bar)
-                } else if !notice.isEmpty {
-                    Text(notice).font(.callout).textSelection(.enabled).padding().background(.bar)
+                    .disabled(projectName.isEmpty || login.url.isEmpty)
+                    .workbenchRow()
                 }
             }
-            .navigationTitle(selection.project ?? "Clone Repository")
-            .navigationBarTitleDisplayMode(.inline)
+            .workbenchList()
+            .disabled(operation != nil)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if operation != nil || !notice.isEmpty {
+                    WorkbenchOperationFooter(message: operation == nil ? notice : "Working…",
+                                             inProgress: operation != nil, cancelTitle: "Cancel Transfer",
+                                             cancel: transferring && operation != nil ? { operation?.cancel() } : nil)
+                }
+            }
+            .navigationTitle(selection.project == nil ? "Clone Repository" : "Source Control")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(operation != nil) }
             }
@@ -87,25 +95,34 @@ struct GitPanel: View {
         }
         .sheet(item: $patch) { preview in
             NavigationStack {
-                ScrollView([.horizontal, .vertical]) {
-                    Text(verbatim: preview.text.isEmpty ? "No textual changes." : preview.text)
-                        .font(.system(.caption, design: .monospaced)).textSelection(.enabled).padding()
-                }
-                .navigationTitle(preview.path).navigationBarTitleDisplayMode(.inline)
-                .toolbar { Button("Done") { patch = nil } }
+                WorkbenchLogOutput(text: preview.text.isEmpty ? "No textual changes." : preview.text, wrap: false)
+                    .workbenchList()
+                    .navigationTitle(preview.path)
+                    .toolbar { Button("Done") { patch = nil } }
             }
         }
+    }
+
+    private func branchDescription(_ state: GitSnapshot) -> String {
+        if let branch = state.branches.first(where: { $0.flags == 1 }) { return branch.path }
+        return state.branches.isEmpty ? "No commits" : "Current branch unavailable"
     }
 
     private func changes(_ state: GitSnapshot) -> some View {
         Group {
             Section("Changes") {
-                if state.changes.isEmpty { Text("Working tree clean") }
+                if state.changes.isEmpty {
+                    Label("Working tree clean", systemImage: "checkmark.circle")
+                        .foregroundStyle(palette.success)
+                }
                 ForEach(state.changes) { entry in
-                    VStack(alignment: .leading) {
-                        Text(verbatim: entry.path).font(.body.monospaced())
-                        if entry.flags & 4 != 0 { Text("Unresolved conflict") }
-                        else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: entry.path).font(.body.monospaced()).foregroundStyle(palette.primary)
+                        if entry.flags & 4 != 0 {
+                            Label("Unresolved conflict", systemImage: "exclamationmark.triangle")
+                                .font(.caption)
+                                .foregroundStyle(palette.warning)
+                        } else {
                             if entry.flags & 2 != 0 { changeButtons(entry.path, staged: false) }
                             if entry.flags & 1 != 0 { changeButtons(entry.path, staged: true) }
                         }
@@ -113,6 +130,7 @@ struct GitPanel: View {
                 }
                 Button("Refresh Status") { if let project = selection.project { run { try await refresh(project) } } }
             }
+            .workbenchRow()
             Section("Commit staged files") {
                 TextField("Author name", text: $author)
                 TextField("Author email", text: $email).keyboardType(.emailAddress)
@@ -121,20 +139,29 @@ struct GitPanel: View {
                     .disabled(message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                               author.isEmpty || email.isEmpty || !state.changes.contains { $0.flags & 1 != 0 })
             }
+            .workbenchRow()
         }
     }
     private func changeButtons(_ path: String, staged: Bool) -> some View {
-        HStack {
-            Button(staged ? "Staged diff" : "Working diff") {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(spacing: 16))
+        return layout {
+            Button {
                 run {
                     guard let project = selection.project else { return }
                     let root = try await workspace.gitProjectURL(project)
                     let text = try await git.diff(root, path: path, staged: staged)
                     patch = PatchPreview(path: path, text: text)
                 }
+            } label: {
+                Text(staged ? "Staged diff" : "Working diff").frame(minHeight: 44).contentShape(Rectangle())
             }
-            Spacer()
-            Button(staged ? "Unstage" : "Stage") { edit(.stage(path, !staged), staged ? "File unstaged." : "File staged.") }
+            Button {
+                edit(.stage(path, !staged), staged ? "File unstaged." : "File staged.")
+            } label: {
+                Text(staged ? "Unstage" : "Stage").frame(minHeight: 44).contentShape(Rectangle())
+            }
         }.buttonStyle(.borderless).font(.callout)
     }
     private func branches(_ state: GitSnapshot) -> some View {
@@ -147,7 +174,7 @@ struct GitPanel: View {
             TextField("New branch name", text: $branchName)
             Button("Create Branch at HEAD") { edit(.branch(branchName, true), "Created branch.") }
                 .disabled(branchName.isEmpty || state.branches.isEmpty)
-        }
+        }.workbenchRow()
     }
     private var connection: some View {
         Section("HTTPS connection") {
@@ -161,7 +188,7 @@ struct GitPanel: View {
             Button("Forget Saved Credential") {
                 run { try await git.credential(login, save: false); login.password = ""; notice = "Credential removed." }
             }.disabled(login.user.isEmpty)
-        }
+        }.workbenchRow()
     }
     @ViewBuilder private func remote(_ state: GitSnapshot) -> some View {
         connection
@@ -173,7 +200,7 @@ struct GitPanel: View {
                 Button("Pull · Fast-forward Only") { edit(.transfer(.pull, login), "Pull complete.") }
                 Button("Push Current Branch") { edit(.transfer(.push, login), "Push complete.") }
             }.disabled(state.origin.isEmpty || state.origin != login.url || state.branches.isEmpty)
-        }
+        }.workbenchRow()
     }
 
     @MainActor private func refresh(_ project: String) async throws {
@@ -213,6 +240,7 @@ private struct GitHistoryView: View {
     let project: String
     let branches: [GitEntry]
     let trackingBranches: [GitEntry]
+    @Environment(\.workbenchPalette) private var palette
 
     private struct Request: Equatable {
         var id = UUID()
@@ -236,29 +264,31 @@ private struct GitHistoryView: View {
                 ForEach(trackingBranches) { branch in
                     Text("\(branch.path) (fetched)").tag(GitHistoryTarget.tracking(branch.path))
                 }
-            }
+            }.workbenchRow()
             ForEach(commits) { commit in
                 NavigationLink {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
-                            Text(verbatim: commit.id).font(.caption.monospaced())
-                            Text(verbatim: commit.author)
+                            Text(verbatim: commit.id).font(.caption.monospaced()).foregroundStyle(palette.accent)
+                            Text(verbatim: commit.author).font(.headline)
                             Text(commit.date.formatted(date: .abbreviated, time: .shortened))
-                            Divider()
+                                .font(.caption)
+                                .foregroundStyle(palette.secondary)
+                            Rectangle().fill(palette.separator).frame(height: 1)
                             Text(verbatim: commit.message.isEmpty ? "No commit message" : commit.message)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled).padding()
                     }
-                    .navigationTitle("Commit").navigationBarTitleDisplayMode(.inline)
+                    .workbenchList()
+                    .navigationTitle("Commit")
                 } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: commit.subject).font(.headline).lineLimit(2)
-                        Text(verbatim: "\(commit.id.prefix(12)) · \(commit.author)").lineLimit(1)
-                        Text(commit.date.formatted(date: .abbreviated, time: .shortened))
-                    }
-                    .foregroundStyle(.primary)
+                    let date = commit.date.formatted(date: .abbreviated, time: .shortened)
+                    WorkbenchScreenRow(title: commit.subject,
+                                       detail: "\(commit.id.prefix(12)) · \(commit.author) · \(date)",
+                                       symbol: "arrow.triangle.branch")
                 }
+                .workbenchRow()
             }
             if loading {
                 ProgressView("Reading local commits…")
@@ -275,7 +305,9 @@ private struct GitHistoryView: View {
                 }
             }
         }
-        .navigationTitle("Commit History").navigationBarTitleDisplayMode(.inline)
+        .listStyle(.plain)
+        .workbenchList()
+        .navigationTitle("Commit History")
         .toolbar { Button("Refresh") { reload(request.target) }.disabled(loading) }
         .task(id: current) { await read(current) }
     }

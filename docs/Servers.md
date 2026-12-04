@@ -1,6 +1,8 @@
 # Build 04 device guide
 
-Open a project, tap the magnifying glass in its toolbar, then choose **Servers & Terminal** or **Local Commands**. On iPhone, close the software keyboard if it covers an action. Server profiles are stored outside the project. Use a disposable account, two test directories and a disposable local project for acceptance. Install the revision linked from STATUS.md using your own signing identity. [Signing guide](Signing.md)
+In the Build 11 workbench, open **Servers** from the activity rail or toolbar. Use the toolbar server control to select the saved endpoint for Sync and Build Output. The **Terminal** dock starts with **Local commands**. Open an SSH terminal with **+** and choose a verified server with a saved Keychain login. The session menu switches among active SSH terminals and the local dispatcher. Switching tools or collapsing the dock keeps the session alive while its connection remains available. The profile screen still supports an SSH terminal using a password or key entered for that screen.
+
+On iPhone, close the software keyboard if it covers an action. Server profiles are stored outside the project. Use a disposable account, two test directories and a disposable local project for acceptance. Install the revision linked from STATUS.md using your own signing identity. [Signing guide](Signing.md)
 
 ## Set up an endpoint
 

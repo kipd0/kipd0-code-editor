@@ -207,7 +207,7 @@ struct SyncPanel: View {
             }
             Section(embedded ? "Workspace" : "Saved project files") {
                 Text(workspace.externalNames[project] ?? project)
-                if workspace.anyDirty {
+                if workspace.anyDirty && !embedded {
                     Button("Save All Locally") { workspace.run { try await workspace.save() } }
                 }
                 if let error = workspace.error { Text(error).foregroundStyle(palette.error) }
@@ -274,6 +274,10 @@ struct SyncPanel: View {
                     .frame(minHeight: embedded ? 44 : nil)
                     .contentShape(Rectangle())
             }
+        } else if embedded && workspace.anyDirty {
+            Button { workspace.run { try await workspace.save() } } label: {
+                Text("Save All Locally").frame(minHeight: 44).contentShape(Rectangle())
+            }.disabled(workspace.busy)
         } else {
             Button { start(.preview) } label: {
                 Text("Preview Sync").frame(minHeight: embedded ? 44 : nil).contentShape(Rectangle())

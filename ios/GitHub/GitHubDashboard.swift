@@ -33,22 +33,11 @@ struct GitHubActivity: ViewModifier {
 
     func body(content: Content) -> some View {
         content.disabled(operation.busy)
-            .safeAreaInset(edge: .bottom) {
+            .safeAreaInset(edge: .bottom, spacing: 0) {
                 if operation.busy || !operation.message.isEmpty {
-                    HStack {
-                        if operation.busy {
-                            ProgressView()
-                            Text("Contacting GitHub…")
-                            Spacer()
-                            Button("Cancel request") { operation.cancel() }
-                        } else {
-                            Text(verbatim: operation.message).textSelection(.enabled)
-                            Spacer()
-                        }
-                    }
-                    .font(.callout)
-                    .padding()
-                    .background(.bar)
+                    WorkbenchOperationFooter(message: operation.busy ? "Contacting GitHub…" : operation.message,
+                                             inProgress: operation.busy, cancelTitle: "Cancel Request",
+                                             cancel: operation.busy ? { operation.cancel() } : nil)
                 }
             }
             .onDisappear { operation.cancel() }
@@ -66,12 +55,16 @@ struct GitHubPagedList<Item: Identifiable, Row: View>: View {
 
     var body: some View {
         List {
-            ForEach(items, content: row)
-            if loaded && items.isEmpty && next == nil { Text("No items").foregroundStyle(.secondary) }
+            ForEach(items) { row($0).workbenchRow() }
+            if loaded && items.isEmpty && next == nil {
+                WorkbenchScreenRow(title: "No items", symbol: "tray").workbenchRow()
+            }
             if let next, next > 1 {
-                Button("Load next page") { load(next) }
+                Button("Load next page") { load(next) }.workbenchRow()
             }
         }
+        .listStyle(.plain)
+        .workbenchList()
         .navigationTitle(title)
         .modifier(GitHubActivity(operation: operation))
         .toolbar { Button("Refresh") { load(1) }.disabled(operation.busy) }
@@ -115,18 +108,22 @@ struct GitHubDashboard: View {
             Form {
                 if let connection {
                     Section {
-                        Text("Connected as \(connection.api.display(connection.user.login))")
-                        NavigationLink("Browse repositories") {
+                        WorkbenchScreenRow(title: connection.api.display(connection.user.login),
+                                           detail: "Connected to GitHub", symbol: "checkmark.circle")
+                    }.workbenchRow()
+                    Section("Repositories") {
+                        NavigationLink {
                             GitHubPagedList(title: "Repositories", fetch: { try await connection.api.repositories(page: $0) }) { repo in
                                 NavigationLink {
                                     repository(repo, connection: connection)
                                 } label: {
-                                    VStack(alignment: .leading) {
-                                        Text(verbatim: connection.api.display(repo.fullName))
-                                        Text(repo.private ? "Private" : "Public").font(.caption).foregroundStyle(.secondary)
-                                    }
+                                    WorkbenchScreenRow(title: connection.api.display(repo.fullName),
+                                                       detail: repo.private ? "Private" : "Public",
+                                                       symbol: repo.private ? "lock" : "book.closed")
                                 }
                             }
+                        } label: {
+                            WorkbenchScreenRow(title: "Browse Repositories", symbol: "books.vertical")
                         }
                         TextField("owner/name", text: $lookup)
                         Button("Open Repository") {
@@ -137,13 +134,13 @@ struct GitHubDashboard: View {
                                 showingRepository = true
                             }
                         }.disabled(lookup.isEmpty)
-                    }
+                    }.workbenchRow()
                     Section {
                         Button(stored ? "Sign Out and Remove Saved Token" : "Sign Out", role: .destructive) {
                             clearConnection()
                         }
                         if stored { revokeLink }
-                    }
+                    }.workbenchRow()
                 } else {
                     Section {
                         if stored {
@@ -170,9 +167,11 @@ struct GitHubDashboard: View {
                     } footer: {
                         Text("GitHub is optional. Local projects, editing and local Git work without a connection.")
                     }
-                    Section { revokeLink }
+                    .workbenchRow()
+                    Section { revokeLink }.workbenchRow()
                 }
             }
+            .workbenchList()
             .navigationTitle("GitHub")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(operation.busy) }
@@ -243,18 +242,26 @@ private struct GitHubRepositoryScreen: View {
     var body: some View {
         Form {
             Section {
-                Text(repo.private ? "Private repository" : "Public repository")
-                if repo.archived { Text("Archived").foregroundStyle(.secondary) }
+                WorkbenchScreenRow(title: repo.private ? "Private repository" : "Public repository",
+                                   detail: repo.archived ? "Archived" : nil, symbol: repo.private ? "lock" : "book.closed")
                 if let url = GitHubAPI.url(host: "github.com", path: Array(repo.path.dropFirst())) {
                     Link("Open on GitHub", destination: url)
                 }
-            }
-            Section {
-                NavigationLink("Actions") { GitHubActionsScreen(api: api, repo: repo) }
-                NavigationLink("Pull Requests") { GitHubDiscussionsScreen(api: api, repo: repo, kind: .pull) }
-                NavigationLink("Issues") { GitHubDiscussionsScreen(api: api, repo: repo, kind: .issue) }
-                NavigationLink("Releases") { GitHubReleasesScreen(api: api, repo: repo) }
-            }
+            }.workbenchRow()
+            Section("Repository tools") {
+                NavigationLink {
+                    GitHubActionsScreen(api: api, repo: repo)
+                } label: { WorkbenchScreenRow(title: "Actions", symbol: "play.circle") }
+                NavigationLink {
+                    GitHubDiscussionsScreen(api: api, repo: repo, kind: .pull)
+                } label: { WorkbenchScreenRow(title: "Pull Requests", symbol: "arrow.triangle.branch") }
+                NavigationLink {
+                    GitHubDiscussionsScreen(api: api, repo: repo, kind: .issue)
+                } label: { WorkbenchScreenRow(title: "Issues", symbol: "exclamationmark.circle") }
+                NavigationLink {
+                    GitHubReleasesScreen(api: api, repo: repo)
+                } label: { WorkbenchScreenRow(title: "Releases", symbol: "tag") }
+            }.workbenchRow()
             Section("Clone to Projects") {
                 TextField("New project name", text: $projectName)
                 Button("Clone Repository") {
@@ -263,8 +270,9 @@ private struct GitHubRepositoryScreen: View {
                         operation.message = "Clone complete. Open it from Projects."
                     }
                 }.disabled(projectName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
+            }.workbenchRow()
         }
+        .workbenchList()
         .navigationTitle(api.display(repo.fullName))
         .navigationBarTitleDisplayMode(.inline)
         .modifier(GitHubActivity(operation: operation))

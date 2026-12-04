@@ -6,24 +6,39 @@ private struct ServerEditor: View {
     let save: (Server) throws -> Void
     @State private var error = ""
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.workbenchPalette) private var palette
     var body: some View {
         NavigationStack {
             Form {
-                TextField("Label", text: $server.label)
-                TextField("Hostname or IP", text: $server.host)
-                TextField("Port", value: $server.port, format: .number.grouping(.never)).keyboardType(.numberPad)
-                TextField("Username", text: $server.user)
-                Picker("Authentication", selection: $server.keyAuth) {
-                    Text("Password").tag(false)
-                    Text("Private key").tag(true)
+                Section("Connection") {
+                    TextField("Label", text: $server.label)
+                    TextField("Hostname or IP", text: $server.host)
+                    TextField("Port", value: $server.port, format: .number.grouping(.never)).keyboardType(.numberPad)
+                    TextField("Username", text: $server.user)
+                    Picker("Authentication", selection: $server.keyAuth) {
+                        Text("Password").tag(false)
+                        Text("Private key").tag(true)
+                    }
                 }
-                TextField("SFTP root", text: $server.root)
-                Picker("Probe shell", selection: $server.shell) {
-                    Text("POSIX (including WSL / Termux)").tag("POSIX")
-                    Text("Native Windows PowerShell").tag("PowerShell")
+                .workbenchRow()
+                Section("Remote workspace") {
+                    TextField("SFTP root", text: $server.root)
+                    Picker("Probe shell", selection: $server.shell) {
+                        Text("POSIX (including WSL / Termux)").tag("POSIX")
+                        Text("Native Windows PowerShell").tag("PowerShell")
+                    }
                 }
-                if !error.isEmpty { Text(error).foregroundStyle(.red) }
-            }.textInputAutocapitalization(.never).autocorrectionDisabled().navigationTitle("Server profile")
+                .workbenchRow()
+            }
+            .workbenchList()
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !error.isEmpty {
+                    Text(error).foregroundStyle(palette.error).textSelection(.enabled).workbenchFooter()
+                }
+            }
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .navigationTitle("Server Profile")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -44,6 +59,7 @@ struct ServerManager: View {
     @State private var deleting: Server?
     @State private var error = ""
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.workbenchPalette) private var palette
     let project: String
     let workspace: Workspace
     let canOpenTerminal: Bool
@@ -61,17 +77,22 @@ struct ServerManager: View {
     var body: some View {
         NavigationStack {
             List {
-                if !error.isEmpty { Text(error).foregroundStyle(.red) }
+                if !error.isEmpty {
+                    Text(error).foregroundStyle(palette.error).textSelection(.enabled).workbenchRow()
+                } else if servers.isEmpty {
+                    WorkbenchScreenRow(title: "No Server Profiles", detail: project, symbol: "server.rack")
+                        .workbenchRow()
+                }
                 ForEach(servers) { server in
                     NavigationLink {
                         ServerDetail(server: server, workspace: workspace, project: project,
                                      canOpenTerminal: canOpenTerminal, openDockTerminal: openTerminal, showEditor: showEditor)
                     } label: {
-                        VStack(alignment: .leading) {
-                            Text(server.label)
-                            Text("\(server.user)@\(server.host) · \(server.port)").font(.caption)
-                        }
-                    }.swipeActions(allowsFullSwipe: false) {
+                        WorkbenchScreenRow(title: server.label, detail: "\(server.user)@\(server.host):\(server.port)",
+                                           symbol: "server.rack")
+                    }
+                    .workbenchRow()
+                    .swipeActions(allowsFullSwipe: false) {
                         Button("Delete", role: .destructive) { deleting = server }
                         Button("Edit") { editing = server }
                     }.contextMenu {
@@ -79,7 +100,11 @@ struct ServerManager: View {
                         Button("Delete Profile", role: .destructive) { deleting = server }
                     }
                 }
-            }.navigationTitle("Servers").toolbar {
+            }
+            .listStyle(.plain)
+            .workbenchList()
+            .navigationTitle("Servers")
+            .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) { Button("Add Server") { editing = Server() }.disabled(!error.isEmpty) }
             }
@@ -153,21 +178,35 @@ private struct ProjectSourceBrowser: View {
     let project: String
     let picked: ([String]) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.workbenchPalette) private var palette
     @State private var folder: [String] = []
     @State private var entries: [Entry] = []
     @State private var error = ""
     var body: some View {
         NavigationStack {
             List {
-                if !error.isEmpty { Text(error).foregroundStyle(.red) }
-                if !folder.isEmpty { Button("Up One Folder") { entries = []; folder.removeLast() } }
+                if !error.isEmpty {
+                    Text(error).foregroundStyle(palette.error).textSelection(.enabled).workbenchRow()
+                }
+                if !folder.isEmpty {
+                    Button { entries = []; folder.removeLast() } label: {
+                        WorkbenchScreenRow(title: "Up One Folder", symbol: "arrow.up")
+                    }
+                    .workbenchRow()
+                }
                 ForEach(entries) { item in
                     Button {
                         if item.folder { entries = []; folder.append(item.name) }
                         else { picked(item.path) }
-                    } label: { Label(item.name, systemImage: item.folder ? "folder" : "doc") }
+                    } label: {
+                        WorkbenchScreenRow(title: item.name, symbol: item.folder ? "folder" : "doc")
+                    }
+                    .workbenchRow()
                 }
-            }.navigationTitle(folder.last ?? "Project Files")
+            }
+            .listStyle(.plain)
+            .workbenchList()
+            .navigationTitle(folder.last ?? "Project Files")
             .toolbar { Button("Cancel") { dismiss() } }
             .task(id: folder) {
                 do {
@@ -218,38 +257,63 @@ private struct ServerDetail: View {
     @State private var presented: RemoteTerminal?
     @State private var sequence = 0
     @Environment(\.scenePhase) private var phase
+    @Environment(\.workbenchPalette) private var palette
 
     var body: some View {
         Form {
+            Section {
+                WorkbenchScreenRow(title: "\(server.user)@\(server.host):\(server.port)",
+                                   detail: server.root, symbol: "server.rack")
+                Button { probe() } label: {
+                    Label("Test Connection & Detect Platform", systemImage: "bolt.horizontal.circle")
+                }
+                .disabled(job != nil)
+            }
+            .workbenchRow()
             login
-            Section("Connection") {
-                Button("Test Connection & Detect Platform") { probe() }.disabled(job != nil)
-                if job != nil { Button("Cancel Operation", role: .cancel) { job?.cancel() } }
-                if !status.isEmpty { Text(status).textSelection(.enabled) }
-            }
-            Section("Synchronization") {
-                Button("Remote Builds…") { building = true }.disabled(job != nil)
-                Button("Batch Sync…") { syncing = true }.disabled(job != nil)
-            }
-            if server.shell != "PowerShell" {
-                Button("Remote Rust analysis") { configuringAnalysis = true }
-            }
-            Button("Remote web preview") { forwarding = true }
-            Section("Remote terminal") {
-                Button("New SSH Terminal") {
-                    openTerminal()
-                }.disabled(!canOpenTerminal || sessions.filter { !$0.finished }.count >= 4)
+            Section("Development Tools") {
+                Button(action: openTerminal) {
+                    Label("New SSH Terminal", systemImage: "terminal")
+                }
+                .disabled(!canOpenTerminal || sessions.filter { !$0.finished }.count >= 4)
                 ForEach(sessions) { session in
                     Button("Open terminal #\(session.number)") { presented = session }
                 }
+                Button { building = true } label: { Label("Remote Builds…", systemImage: "hammer") }
+                    .disabled(job != nil)
+                Button { syncing = true } label: { Label("Batch Sync…", systemImage: "arrow.triangle.2.circlepath") }
+                    .disabled(job != nil)
+                if server.shell != "PowerShell" {
+                    Button { configuringAnalysis = true } label: {
+                        Label("Remote Rust Analysis", systemImage: "text.magnifyingglass")
+                    }
+                }
+                Button { forwarding = true } label: { Label("Remote Web Preview", systemImage: "safari") }
             }
+            .workbenchRow()
+            files.disabled(job != nil)
             Section("Execute on server") {
                 TextField("Remote command", text: $command).textInputAutocapitalization(.never).autocorrectionDisabled()
                 Button("Execute") { execute(command) }.disabled(command.isEmpty || job != nil)
-                if !output.isEmpty { Text(output).font(.system(.caption, design: .monospaced)).textSelection(.enabled) }
+                if !output.isEmpty {
+                    Text(verbatim: output)
+                        .font(.system(.callout, design: .monospaced))
+                        .foregroundStyle(palette.primary)
+                        .textSelection(.enabled)
+                        .listRowBackground(palette.terminal)
+                }
             }
-            files.disabled(job != nil)
-        }.navigationTitle(server.label)
+            .workbenchRow()
+        }
+        .workbenchList()
+        .navigationTitle(server.label)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if job != nil || !status.isEmpty {
+                WorkbenchOperationFooter(message: status.isEmpty ? "Working…" : status,
+                                         inProgress: job != nil, cancelTitle: "Cancel Operation",
+                                         cancel: job == nil ? nil : { job?.cancel() })
+            }
+        }
         .sheet(isPresented: $configuringAnalysis) {
             NavigationStack {
                 AnalysisSetup(server: server, secret: secret, workspace: workspace, analysis: workspace.analysis, showEditor: showEditor)
@@ -321,7 +385,7 @@ private struct ServerDetail: View {
         presented = session
     }
     private var login: some View {
-        Section("\(server.user)@\(server.host):\(server.port)") {
+        Section("Authentication") {
             if server.keyAuth {
                 Button("Import Private Key…") { filePurpose = .key; importingFile = true }
             } else {
@@ -341,26 +405,40 @@ private struct ServerDetail: View {
                 }
                 catch { status = error.localizedDescription }
             }
-        }.disabled(job != nil)
+        }
+        .workbenchRow()
+        .disabled(job != nil)
     }
-    private var files: some View {
-        Section("SFTP · " + ([server.root] + path).joined(separator: "/")) {
+    @ViewBuilder private var files: some View {
+        Section("SFTP") {
+            Text(verbatim: ([server.root] + path).joined(separator: "/"))
+                .font(.callout.monospaced()).textSelection(.enabled)
             Button(listed ? "Refresh Listing" : "Browse Remote Files") { browse(path) }
             if !path.isEmpty { Button("Up One Folder") { browse(Array(path.dropLast())) } }
-            if listed {
-                if let pending {
-                    Text("New remote file: " + ([server.root] + pending.destination).joined(separator: "/"))
-                    Button("Confirm Upload (\(pending.data.count) bytes)") { upload(pending) }
-                    Button("Cancel Upload", role: .cancel) { self.pending = nil }
-                } else {
-                    Button("Upload from Files…") { filePurpose = .upload; importingFile = true }
-                    Button("Upload from Project…") { selectingProjectFile = true }
-                }
+            if listed && pending == nil {
+                Button("Upload from Files…") { filePurpose = .upload; importingFile = true }
+                Button("Upload from Project…") { selectingProjectFile = true }
+            }
+        }.workbenchRow()
+        if let pending {
+            Section("Review Upload") {
+                LabeledContent("Destination", value: ([server.root] + pending.destination).joined(separator: "/"))
+                    .textSelection(.enabled)
+                Button("Confirm Upload (\(pending.data.count) bytes)") { upload(pending) }
+                Button("Cancel Upload", role: .cancel) { self.pending = nil }
+            }.workbenchRow()
+        }
+        if listed {
+            Section("Remote Files") {
+                if entries.isEmpty { Text("This folder is empty.").foregroundStyle(palette.secondary) }
                 ForEach(entries) { item in
                     Button { if item.directory { browse(path + [item.name]) } else { download(item.name) } }
-                    label: { Label(item.name, systemImage: item.directory ? "folder" : "square.and.arrow.down") }
+                    label: {
+                        WorkbenchScreenRow(title: item.name, detail: item.directory ? nil : "Download",
+                                           symbol: item.directory ? "folder" : "square.and.arrow.down")
+                    }
                 }
-            }
+            }.workbenchRow()
         }
     }
 

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct PreviewPane: View {
+    @Environment(\.workbenchPalette) private var palette
     let workspace: Workspace
     let path: [String]
     let splitAvailable: Bool
@@ -22,35 +23,36 @@ struct PreviewPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text(path.last ?? "Preview").font(.subheadline.monospaced()).lineLimit(1)
-                    .accessibilityIdentifier("preview.filename")
-                Spacer(minLength: 0)
-                if kind == .web {
-                    Button { showConsole.toggle() } label: {
-                        Image(systemName: showConsole ? "terminal.fill" : "terminal")
-                    }.accessibilityLabel(showConsole ? "Hide JavaScript Console" : "Show JavaScript Console")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 0) {
+                    title
+                    Spacer(minLength: 4)
+                    previewActions
+                    closeButton
                 }
-                Button { refresh() } label: { Image(systemName: "arrow.clockwise") }
-                    .accessibilityLabel("Refresh Preview")
-                if splitAvailable {
-                    Button(action: changeLayout) {
-                        Image(systemName: fullscreen ? "rectangle.split.2x1" : "arrow.up.left.and.arrow.down.right")
-                    }.accessibilityLabel(fullscreen ? "Split Preview" : "Fullscreen Preview")
+                HStack(spacing: 0) {
+                    title
+                    Spacer(minLength: 4)
+                    Menu {
+                        previewActions.labelStyle(.titleAndIcon)
+                    } label: {
+                        Label("Preview Options", systemImage: "ellipsis").labelStyle(.iconOnly)
+                    }
+                    closeButton
                 }
-                Button(action: close) { Image(systemName: "xmark") }.accessibilityLabel("Close Preview")
             }
+            .labelStyle(.iconOnly)
             .buttonStyle(PreviewToolbarButton())
             .padding(.horizontal, 8)
-            .background(.bar)
-            Divider()
+            .background(palette.toolbar)
+            Rectangle().fill(palette.separator).frame(height: 1)
             Group {
                 if usesWebView {
                     PreviewWebView(workspace: workspace, path: path, revision: revision, report: receive)
                 } else if let document {
                     PreviewDocumentView(document: document, filename: filename).id(revision)
                 } else {
-                    Color(uiColor: .systemBackground)
+                    palette.editor
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -59,20 +61,21 @@ struct PreviewPane: View {
                 if let error {
                     VStack(spacing: 12) {
                         Text(error).multilineTextAlignment(.center)
-                        Button("Refresh Preview") { refresh() }.buttonStyle(.bordered)
+                        Button("Refresh Preview") { refresh() }.buttonStyle(.bordered).controlSize(.large)
                     }
                     .padding()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(uiColor: .systemBackground))
+                    .background(palette.editor)
                 } else if loading {
                     ProgressView("Loading Preview")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(Color(uiColor: .systemBackground))
+                        .background(palette.editor)
                 }
             }
             if kind == .web && showConsole { console }
         }
-        .background(Color(uiColor: .systemBackground))
+        .foregroundStyle(palette.primary)
+        .background(palette.editor)
         .onReceive(workspace.previewChanges) { changed in
             if changed == path || (kind == .web && changed.first == path.first) { edit = UUID() }
         }
@@ -104,6 +107,34 @@ struct PreviewPane: View {
         }
     }
 
+    private var title: some View {
+        Label(path.last ?? "Preview", systemImage: "eye")
+            .labelStyle(.titleAndIcon)
+            .font(.subheadline.monospaced())
+            .lineLimit(1)
+            .accessibilityIdentifier("preview.filename")
+    }
+
+    @ViewBuilder private var previewActions: some View {
+        if kind == .web {
+            Button { showConsole.toggle() } label: {
+                Label(showConsole ? "Hide JavaScript Console" : "Show JavaScript Console",
+                      systemImage: showConsole ? "terminal.fill" : "terminal")
+            }
+        }
+        Button { refresh() } label: { Label("Refresh Preview", systemImage: "arrow.clockwise") }
+        if splitAvailable {
+            Button(action: changeLayout) {
+                Label(fullscreen ? "Split Preview" : "Fullscreen Preview",
+                      systemImage: fullscreen ? "rectangle.split.2x1" : "arrow.up.left.and.arrow.down.right")
+            }
+        }
+    }
+
+    private var closeButton: some View {
+        Button(action: close) { Label("Close Preview", systemImage: "xmark") }
+    }
+
     private func refresh() {
         edit = nil
         revision = UUID()
@@ -128,21 +159,21 @@ struct PreviewPane: View {
 
     private var console: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Divider()
+            Rectangle().fill(palette.separator).frame(height: 1)
             HStack {
                 Text("JavaScript Console").font(.caption.bold())
                 Spacer()
-                Button("Clear") { logs.removeAll() }.disabled(logs.isEmpty)
+                Button("Clear") { logs.removeAll() }.frame(minHeight: 44).disabled(logs.isEmpty)
             }.padding(.horizontal, 12)
             ScrollViewReader { reader in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 4) {
                         if logs.isEmpty {
-                            Text("Console output will appear here.").foregroundStyle(.secondary)
+                            Text("No console messages").foregroundStyle(palette.secondary)
                         }
                         ForEach(logs) { log in
                             Text(verbatim: "[\(log.level)] \(log.text)")
-                                .foregroundStyle(log.level == "error" ? .red : .primary)
+                                .foregroundStyle(log.level == "error" ? palette.error : palette.primary)
                                 .textSelection(.enabled)
                         }
                     }
@@ -155,16 +186,20 @@ struct PreviewPane: View {
                 }
             }
         }
-        .frame(height: 155)
-        .background(Color(uiColor: .secondarySystemBackground))
+        .frame(idealHeight: 140, maxHeight: 155)
+        .background(palette.terminal)
     }
 }
 
 struct PreviewToolbarButton: ButtonStyle {
+    @Environment(\.workbenchPalette) private var palette
+    @Environment(\.isEnabled) private var enabled
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .foregroundStyle(enabled ? palette.primary : palette.secondary)
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
-            .opacity(configuration.isPressed ? 0.55 : 1)
+            .background(configuration.isPressed ? palette.selection : .clear, in: RoundedRectangle(cornerRadius: 6))
     }
 }

@@ -128,6 +128,7 @@ struct PreviewDocumentView: View {
 }
 
 private struct PreviewPDF: View {
+    @Environment(\.workbenchPalette) private var palette
     let pdf: CGPDFDocument
     @State private var number = 1
 
@@ -142,8 +143,8 @@ private struct PreviewPDF: View {
             }
             .buttonStyle(PreviewToolbarButton())
             .frame(maxWidth: .infinity)
-            .background(.bar)
-            Divider()
+            .background(palette.toolbar)
+            Rectangle().fill(palette.separator).frame(height: 1)
             if let page = pdf.page(at: number) {
                 let box = page.getBoxRect(.cropBox)
                 let quarterTurn = page.rotationAngle % 180 != 0

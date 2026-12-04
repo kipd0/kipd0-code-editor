@@ -318,59 +318,16 @@ struct TerminalDock: View {
     let project: String
     @ObservedObject var terminals: WorkbenchTerminals
     let servers: [Server]
+    var showsControls = true
     let manageServers: () -> Void
     @Environment(\.workbenchPalette) private var palette
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                Menu {
-                    Button("Local commands") { terminals.selection = nil }
-                    ForEach(terminals.sessions) { session in
-                        Button("\(session.server.label) #\(session.number) · \(session.state)") {
-                            terminals.selection = session.id
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(selectionTitle).font(.subheadline.weight(.medium)).lineLimit(1)
-                            if let session = terminals.current {
-                                Text(session.state)
-                                    .font(.caption2)
-                                    .foregroundStyle(session.connected ? palette.success : palette.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                        Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Terminal session")
-                .accessibilityValue(terminals.current.map { selectionTitle + ", " + $0.state } ?? selectionTitle)
-                Spacer(minLength: 0)
-                if let current = terminals.current {
-                    remoteActions(current)
-                }
-                Menu {
-                    if !servers.isEmpty {
-                        Section("Open SSH terminal") {
-                            ForEach(servers) { server in
-                                Button(server.label) { terminals.open(server) }
-                                    .disabled(!terminals.canOpen)
-                            }
-                        }
-                    }
-                    Button(action: manageServers) { Label("Manage Servers…", systemImage: "server.rack") }
-                } label: {
-                    Image(systemName: "plus").frame(width: 44, height: 44).contentShape(Rectangle())
-                }
-                .accessibilityLabel("New SSH terminal")
+            if showsControls {
+                TerminalDockControls(terminals: terminals, servers: servers, fillsWidth: true, manageServers: manageServers)
+                Rectangle().fill(palette.separator).frame(height: 1)
             }
-            .background(palette.terminal)
-            Rectangle().fill(palette.separator).frame(height: 1)
             if let session = terminals.current {
                 VStack(spacing: 0) {
                     if session.finished {
@@ -388,6 +345,67 @@ struct TerminalDock: View {
             } else {
                 LocalConsoleContent(workspace: workspace, project: project, console: terminals.local)
             }
+        }
+        .background(palette.terminal)
+        .foregroundStyle(palette.primary)
+        .tint(palette.accent)
+    }
+}
+
+@MainActor
+struct TerminalDockControls: View {
+    @ObservedObject var terminals: WorkbenchTerminals
+    let servers: [Server]
+    var fillsWidth = false
+    let manageServers: () -> Void
+    @Environment(\.workbenchPalette) private var palette
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Menu {
+                Button("Local commands") { terminals.selection = nil }
+                ForEach(terminals.sessions) { session in
+                    Button("\(session.server.label) #\(session.number) · \(session.state)") {
+                        terminals.selection = session.id
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(selectionTitle).font(.subheadline.weight(.medium)).lineLimit(1)
+                        if let session = terminals.current {
+                            Text(session.state)
+                                .font(.caption2)
+                                .foregroundStyle(session.connected ? palette.success : palette.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                }
+                .padding(.horizontal, 10)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Terminal session")
+            .accessibilityValue(terminals.current.map { selectionTitle + ", " + $0.state } ?? selectionTitle)
+            if fillsWidth { Spacer(minLength: 0) }
+            if let current = terminals.current {
+                remoteActions(current)
+            }
+            Menu {
+                if !servers.isEmpty {
+                    Section("Open SSH terminal") {
+                        ForEach(servers) { server in
+                            Button(server.label) { terminals.open(server) }
+                                .disabled(!terminals.canOpen)
+                        }
+                    }
+                }
+                Button(action: manageServers) { Label("Manage Servers…", systemImage: "server.rack") }
+            } label: {
+                Image(systemName: "plus").frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("New SSH terminal")
         }
         .background(palette.terminal)
         .foregroundStyle(palette.primary)

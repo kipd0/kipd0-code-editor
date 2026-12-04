@@ -70,9 +70,13 @@ struct WorkbenchView: View {
     @State private var buildLocations: [BuildLocation] = []
     @State private var syncStatus: String?
     @State private var settings = false
+    @State private var openServersAfterSettings = false
+    @AppStorage("workbench.zenMode") private var zenMode = false
+    @ScaledMetric(relativeTo: .caption2) private var statusHeight: CGFloat = 26
     @AppStorage(WorkbenchLayout.navigatorWidthKey) private var explorerWidth = Double(WorkbenchLayout.defaultNavigatorWidth)
     @AppStorage("workbench.sidebar") private var sidebar = true
     @State private var navigator: WorkbenchActivity = .explorer
+    @State private var gitInitialized: Bool?
     @State private var gitBranch: String?
     @State private var gitChanges: [GitEntry] = []
     @State private var gitMarkers: [String: Int32] = [:]
@@ -118,7 +122,10 @@ struct WorkbenchView: View {
         leaving(model.file.flatMap { $0 == path ? nil : [$0] } ?? [], action)
     }
     private func setSplit(_ path: [String]?) {
-        leaving(model.secondary.flatMap { $0 == path ? nil : [$0] } ?? []) { model.secondary = path }
+        leaving(model.secondary.flatMap { $0 == path ? nil : [$0] } ?? []) {
+            model.secondary = path
+            if path != nil { compactExplorer = false }
+        }
     }
     private func closeTab(_ path: [String]) {
         leaving([path]) { try await model.closeTab(path) }
@@ -137,7 +144,12 @@ struct WorkbenchView: View {
         previewExplorer = false
     }
 
-    private func toggleExplorer(wide: Bool) {
+    private func toggleExplorer(wide: Bool, forceDrawer: Bool = false) {
+        if forceDrawer {
+            navigator = .explorer
+            compactExplorer.toggle()
+            return
+        }
         if navigator != .explorer {
             navigator = .explorer
             if wide { sidebar = true } else { compactExplorer = true }
@@ -159,11 +171,13 @@ struct WorkbenchView: View {
         GeometryReader { geometry in
             let width = geometry.size.width
             VStack(spacing: 0) {
-                toolbar(width: width).disabled(model.busy)
-                divider
+                if model.project == nil || !zenMode {
+                    toolbar(width: width).disabled(model.busy)
+                    divider
+                }
                 if let project = model.project {
                     projectWorkbench(project)
-                    statusBar
+                    if !zenMode { statusBar }
                 } else {
                     library.disabled(model.busy)
                 }
@@ -183,6 +197,7 @@ struct WorkbenchView: View {
             }
             closePreview()
             navigator = .explorer
+            gitInitialized = nil
             gitBranch = nil
             gitChanges = []
             gitMarkers = [:]
@@ -233,7 +248,14 @@ struct WorkbenchView: View {
                 }
             }
         }
-        .sheet(isPresented: $settings) { Preferences(workspace: model) }
+        .sheet(isPresented: $settings, onDismiss: {
+            if openServersAfterSettings {
+                openServersAfterSettings = false
+                servers = model.project != nil
+            }
+        }) {
+            Preferences(workspace: model, openConnections: { openServersAfterSettings = true })
+        }
         .sheet(isPresented: Binding(get: { searchMode != nil }, set: { if !$0 { searchMode = nil } })) {
             searchPanel
         }
@@ -309,7 +331,9 @@ struct WorkbenchView: View {
         let detailed = width >= 850
         return HStack(spacing: 0) {
             if let project = model.project {
-                chromeIcon("Toggle explorer", "sidebar.left") { toggleExplorer(wide: wide) }
+                chromeIcon("Toggle explorer", "sidebar.left") {
+                    toggleExplorer(wide: wide, forceDrawer: splitNeedsNavigatorDrawer(width: width))
+                }
                     .keyboardShortcut("b")
                 if detailed {
                     Text("kipd0").font(.headline).fixedSize()
@@ -330,6 +354,7 @@ struct WorkbenchView: View {
                 .accessibilityLabel("Projects")
                 .accessibilityValue(model.externalNames[project] ?? project)
                 .help("Switch project")
+                .frame(maxWidth: detailed ? 175 : nil, alignment: .leading)
                 .layoutPriority(1)
                 Spacer(minLength: 6)
                 if detailed {
@@ -358,6 +383,11 @@ struct WorkbenchView: View {
                         .keyboardShortcut("p", modifiers: [.command, .shift])
                     splitAndPreviewMenu(width: width)
                     chromeIcon("Settings", "gearshape") { settings = true }
+                } else {
+                    chromeIcon("Development panel", "rectangle.bottomthird.inset.filled") {
+                        toggleDock(dockTab, wide: wide)
+                    }
+                    .accessibilityValue(dockIsOpen(wide: wide) ? "Shown" : "Hidden")
                 }
                 workspaceMenu(wide: wide, detailed: detailed)
             } else {
@@ -466,6 +496,7 @@ struct WorkbenchView: View {
                 if !detailed { Menu("Servers") { serverChoices } }
             }
             Button("Rust language tools") { rustTools = true }
+            Button("Enter Zen Mode") { zenMode = true }
         } label: {
             Image(systemName: "ellipsis").font(.system(size: 18, weight: .semibold))
                 .frame(width: 44, height: 44).contentShape(Rectangle()).foregroundStyle(palette.secondary)
@@ -479,7 +510,7 @@ struct WorkbenchView: View {
                 Button("Open Preview") { openPreview(file) }
             }
             if previewPath != nil { Button("Close Preview", action: closePreview) }
-            splitActions(available: width >= 760)
+            splitActions(available: width >= 650 && previewPath == nil)
         } label: {
             Image(systemName: "rectangle.split.2x1").font(.system(size: 17))
                 .frame(width: 44, height: 44).contentShape(Rectangle()).foregroundStyle(palette.secondary)
@@ -492,22 +523,24 @@ struct WorkbenchView: View {
 
     private func showSourceControl(wide: Bool) {
         navigator = .git
-        if wide && previewPath == nil { sidebar = true }
-        else { compactExplorer = true; previewExplorer = true }
+        if previewPath != nil { previewExplorer = true }
+        else if wide { sidebar = true }
+        else { compactExplorer = true }
         gitRefresh += 1
     }
 
-    private func activityRail(wide: Bool) -> some View {
+    private func activityRail(wide: Bool, navigatorDrawer: Bool) -> some View {
         VStack(spacing: 0) {
             ForEach(WorkbenchActivity.allCases, id: \.self) { activity in
-                let selected = (navigator == activity && (previewPath == nil ? sidebar : previewExplorer)) ||
+                let navigatorVisible = navigatorDrawer ? compactExplorer : (previewPath == nil ? sidebar : previewExplorer)
+                let selected = (navigator == activity && navigatorVisible) ||
                     (dockIsOpen(wide: wide) && ((activity == .terminal && dockTab == .terminal) ||
                                                (activity == .build && dockTab == .build)))
                 Button {
                     switch activity {
-                    case .explorer: toggleExplorer(wide: wide)
+                    case .explorer: toggleExplorer(wide: wide, forceDrawer: navigatorDrawer)
                     case .search: beginSearch("Project Search")
-                    case .git: showSourceControl(wide: wide)
+                    case .git: showSourceControl(wide: wide && !navigatorDrawer)
                     case .terminal: toggleDock(.terminal, wide: wide)
                     case .build: toggleDock(.build, wide: wide)
                     case .servers: servers = true
@@ -536,27 +569,37 @@ struct WorkbenchView: View {
         .frame(maxHeight: .infinity, alignment: .top)
     }
 
+    private func splitNeedsNavigatorDrawer(width: CGFloat) -> Bool {
+        guard !zenMode, previewPath == nil, width >= 650, model.secondary != nil else { return false }
+        let preferred = WorkbenchLayout.navigatorWidth(explorerWidth + resizing, availableWidth: width)
+        return width - WorkbenchLayout.railWidth - preferred < 600
+    }
+
     private func projectWorkbench(_ project: String) -> some View {
         GeometryReader { geometry in
             let width = geometry.size.width
             let wide = width >= 620
-            let path = previewPath.flatMap { $0.first == project ? $0 : nil }
+            let rail = wide && !zenMode
+            let path = (zenMode ? nil : previewPath).flatMap { $0.first == project ? $0 : nil }
             let canSplit = width >= 800
             let full = path != nil && (previewFullscreen || !canSplit)
             let previewWidth = full ? width - (wide ? WorkbenchLayout.railWidth : 0) : (width - WorkbenchLayout.railWidth) * 0.46
             let navigatorWidth = WorkbenchLayout.navigatorWidth(explorerWidth + resizing, availableWidth: width)
-            let inline = wide && sidebar && path == nil && navigatorWidth > 0
-            let drawer = path == nil ? !wide && compactExplorer : previewExplorer
-            let editorWidth = width - (wide ? WorkbenchLayout.railWidth : 0) - (inline ? navigatorWidth : 0)
-            let dockOpen = dockIsOpen(wide: wide) && !drawer && (!full || dockVisibility == "shown")
+            let fullEditorWidth = width - (rail ? WorkbenchLayout.railWidth : 0)
+            let canRequestSplit = path == nil && fullEditorWidth >= 600
+            let splitNeedsSpace = splitNeedsNavigatorDrawer(width: width)
+            let inline = rail && sidebar && path == nil && navigatorWidth > 0 && !splitNeedsSpace
+            let drawer = !zenMode && (path == nil ? (!wide || splitNeedsSpace) && compactExplorer : previewExplorer)
+            let editorWidth = fullEditorWidth - (inline ? navigatorWidth : 0)
+            let dockOpen = !zenMode && dockIsOpen(wide: wide) && !drawer && (!full || dockVisibility == "shown")
             let editorHeight = geometry.size.height
             let dockedHeight = WorkbenchLayout.dockHeight(dockRatio - (editorHeight > 0 ? dockDrag / editorHeight : 0),
                                                         availableHeight: editorHeight)
             let docked = wide && dockedHeight >= 132
             let dockHeight = dockOpen ? (docked ? dockedHeight : editorHeight) : 0
             HStack(spacing: 0) {
-                if wide {
-                    ScrollView(showsIndicators: false) { activityRail(wide: wide) }
+                if rail {
+                    ScrollView(showsIndicators: false) { activityRail(wide: wide, navigatorDrawer: splitNeedsSpace) }
                         .disabled(model.busy)
                         .frame(width: WorkbenchLayout.railWidth)
                         .background(palette.activity)
@@ -568,7 +611,7 @@ struct WorkbenchView: View {
                             .zIndex(1)
                     }
                 }
-                editor(allowSplit: path == nil && editorWidth >= 600)
+                editor(showSplit: canRequestSplit && editorWidth >= 600, canRequestSplit: canRequestSplit)
                     .disabled(model.busy)
                     .padding(.trailing, path == nil || full ? 0 : previewWidth)
                     .accessibilityHidden(drawer || full || (dockOpen && !docked))
@@ -589,7 +632,7 @@ struct WorkbenchView: View {
                     .padding(.bottom, docked ? dockHeight : 0)
                     .overlay(alignment: .bottom) {
                         developmentDock(project, visible: dockOpen, height: dockHeight,
-                                        resizeWithin: docked ? editorHeight : nil)
+                                        width: editorWidth, resizeWithin: docked ? editorHeight : nil)
                     }
                     .overlay(alignment: .leading) {
                         if drawer {
@@ -675,15 +718,15 @@ struct WorkbenchView: View {
     }
 
     private func developmentDock(_ project: String, visible: Bool, height: CGFloat,
-                                 resizeWithin availableHeight: CGFloat?) -> some View {
-        VStack(spacing: 0) {
-            dockHeader
+                                 width: CGFloat, resizeWithin availableHeight: CGFloat?) -> some View {
+        let inlineTerminalControls = width >= 615 && dockTab == .terminal
+        return VStack(spacing: 0) {
+            dockHeader(inlineTerminalControls: inlineTerminalControls)
             divider
             ZStack {
                 if dockTab == .terminal && visible {
-                    TerminalDock(workspace: model, project: project, terminals: terminals, servers: configuredServers) {
-                        servers = true
-                    }
+                    TerminalDock(workspace: model, project: project, terminals: terminals, servers: configuredServers,
+                                 showsControls: !inlineTerminalControls) { servers = true }
                 }
                 if dockTab == .problems && visible {
                     AnalysisPanel(analysis: model.analysis, embedded: true, buildLocations: buildLocations,
@@ -705,7 +748,7 @@ struct WorkbenchView: View {
         .allowsHitTesting(visible)
     }
 
-    private var dockHeader: some View {
+    private func dockHeader(inlineTerminalControls: Bool) -> some View {
         HStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -731,6 +774,10 @@ struct WorkbenchView: View {
                 }
                 .onAppear { proxy.scrollTo(dockTab) }
                 .onChange(of: dockTab) { proxy.scrollTo($0) }
+            }
+            if inlineTerminalControls {
+                TerminalDockControls(terminals: terminals, servers: configuredServers) { servers = true }
+                    .frame(maxWidth: 260)
             }
             chromeIcon("Hide Panel", "xmark", action: hideDock)
         }.background(palette.terminal)
@@ -837,6 +884,9 @@ struct WorkbenchView: View {
                 Text("Git requires a local project.").padding(12)
             } else {
                 if let gitError { Text(gitError).padding(12) }
+                else if let gitInitialized, gitChanges.isEmpty {
+                    Text(gitInitialized ? "Working tree clean" : "No Git repository").font(.caption).padding(12)
+                }
                 if let gitBranch {
                     Label(gitBranch, systemImage: WorkbenchActivity.git.icon).padding(12)
                 }
@@ -871,9 +921,11 @@ struct WorkbenchView: View {
         do {
             try await Task.sleep(nanoseconds: 300_000_000)
             let root = try await model.gitProjectURL(project)
+            try Task.checkCancellation()
             let snapshot = try await GitService.shared.snapshot(root)
             try Task.checkCancellation()
             guard model.project == project else { return }
+            gitInitialized = snapshot.initialized
             gitBranch = snapshot.branches.first { $0.flags == 1 }?.path
             gitChanges = snapshot.changes
             gitMarkers = Dictionary(snapshot.changes.map { ($0.path, $0.flags) }, uniquingKeysWith: { $0 | $1 })
@@ -884,6 +936,7 @@ struct WorkbenchView: View {
             gitBranch = nil
             gitChanges = []
             gitMarkers = [:]
+            gitInitialized = nil
             gitError = "Git status is unavailable."
         }
     }
@@ -897,6 +950,10 @@ struct WorkbenchView: View {
                     }
                     if let syncStatus {
                         Label(syncStatus, systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    if !buildLocations.isEmpty {
+                        Label(String(buildLocations.count), systemImage: "hammer")
+                            .accessibilityLabel("\(buildLocations.count) build diagnostic locations")
                     }
                     Spacer(minLength: 0)
                     WorkbenchAnalysisStatus(analysis: model.analysis)
@@ -915,10 +972,10 @@ struct WorkbenchView: View {
                 }
                 .font(.caption2.monospaced())
                 .padding(.horizontal, 12)
-                .frame(minWidth: geometry.size.width, minHeight: 26)
+                .frame(minWidth: geometry.size.width, minHeight: statusHeight)
             }
         }
-        .frame(height: 26)
+        .frame(height: statusHeight)
         .background { palette.status.ignoresSafeArea(edges: .bottom) }
         .foregroundStyle(palette.primary)
     }
@@ -942,33 +999,60 @@ struct WorkbenchView: View {
 
     private var library: some View {
         List {
-            Section {
-                Button("GitHub…") { github = true }
-                Button("Clone Git Repository…") { gitSelection = GitSelection(project: nil) }
-                Button("Open External Folder…") { importing = true }
-                Button { prompt(.create([], true)) } label: { Label("New Project", systemImage: "folder.badge.plus") }
-            } header: { Text("Workspace").font(.largeTitle.bold()).textCase(nil).foregroundStyle(.primary) }
+            VStack(alignment: .leading, spacing: 12) {
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        libraryHeading.fixedSize()
+                        Spacer(minLength: 16)
+                        newProjectButton.fixedSize(horizontal: true, vertical: false)
+                    }
+                    VStack(alignment: .leading, spacing: 10) {
+                        libraryHeading
+                        newProjectButton
+                    }
+                }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 184), spacing: 8)], alignment: .leading, spacing: 8) {
+                    libraryAction("Open External Folder…", symbol: "folder") { importing = true }
+                    libraryAction("Clone Git Repository…", symbol: "arrow.down.to.line") { gitSelection = GitSelection(project: nil) }
+                    libraryAction("GitHub…", symbol: "network") { github = true }
+                }
+            }
+            .listRowInsets(EdgeInsets(top: 20, leading: 16, bottom: 16, trailing: 16))
+            .listRowSeparator(.hidden)
+            .listRowBackground(palette.editor)
             if !model.recent.isEmpty {
-                Section("Recent projects") {
-                    ForEach(model.recent, id: \.self) { project in projectButton(project) }
+                Section {
+                    ForEach(model.recent, id: \.self) { projectButton($0).workbenchRow() }
+                } header: {
+                    librarySection("Recent projects")
                 }
             }
             if !model.externalNames.isEmpty {
-                Section("External folders") { ForEach(model.externalNames.keys.sorted(), id: \.self) { projectButton($0) } }
+                Section {
+                    ForEach(model.externalNames.keys.sorted(), id: \.self) { projectButton($0).workbenchRow() }
+                } header: {
+                    librarySection("External folders")
+                }
             }
-            Section("All projects") {
-                if model.projects.isEmpty { Text("Create a project to start editing.").foregroundStyle(.secondary) }
+            Section {
+                if model.projects.isEmpty {
+                    Text("No local projects")
+                        .foregroundStyle(palette.secondary)
+                        .frame(minHeight: 44, alignment: .leading)
+                        .workbenchRow()
+                }
                 ForEach(model.projects) { entry in
-                    HStack {
-                        projectButton(entry.name)
-                        Spacer()
+                    HStack(spacing: 4) {
+                        projectButton(entry.name, showsChevron: false)
                         Button {
                             managedProject = entry
                         } label: {
                             Image(systemName: "ellipsis")
+                                .foregroundStyle(palette.secondary)
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
+                        .buttonStyle(.borderless)
                         .accessibilityLabel("Manage \(entry.name)")
                         .confirmationDialog("Manage \(entry.name)", isPresented: Binding(
                             get: { managedProject?.id == entry.id },
@@ -979,16 +1063,95 @@ struct WorkbenchView: View {
                             Button("Cancel", role: .cancel) {}
                         }
                     }
-                    .buttonStyle(.borderless)
                     .accessibilityElement(children: .contain)
+                    .workbenchRow()
                 }
+            } header: {
+                librarySection("All projects")
             }
-        }.refreshable { model.run { try await model.refreshProjects() } }
+        }
+        .listStyle(.plain)
+        .refreshable { model.run { try await model.refreshProjects() } }
+        .workbenchList()
+        .frame(maxWidth: 840)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(palette.editor)
     }
 
-    private func projectButton(_ project: String) -> some View {
-        Button { model.run { try await model.open(project); compactExplorer = true } }
-        label: { Label(model.externalNames[project] ?? project, systemImage: "folder") }
+    private var libraryHeading: some View {
+        Text("Projects")
+            .font(.title2.weight(.semibold))
+            .foregroundStyle(palette.primary)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var newProjectButton: some View {
+        Button { prompt(.create([], true)) } label: {
+            Label("New Project", systemImage: "plus")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(palette.onRun)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 44)
+                .background(palette.run, in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .hoverEffect(.highlight)
+    }
+
+    private func libraryAction(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label {
+                Text(title).font(.subheadline)
+            } icon: {
+                Image(systemName: symbol)
+                    .foregroundStyle(palette.accent)
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(palette.primary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background(palette.toolbar, in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .hoverEffect(.highlight)
+    }
+
+    private func librarySection(_ title: String) -> some View {
+        Text(title)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(palette.secondary)
+            .textCase(.uppercase)
+            .tracking(1)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func projectButton(_ project: String, showsChevron: Bool = true) -> some View {
+        let externalName = model.externalNames[project]
+        return Button { model.run { try await model.open(project); compactExplorer = true } } label: {
+            HStack(spacing: 10) {
+                Image(systemName: externalName == nil ? "folder" : "externaldrive")
+                    .foregroundStyle(palette.accent)
+                    .accessibilityHidden(true)
+                Text(externalName ?? project)
+                    .foregroundStyle(palette.primary)
+                    .lineLimit(2)
+                Spacer(minLength: 4)
+                if showsChevron {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.secondary)
+                        .accessibilityHidden(true)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(externalName ?? project)
+        .accessibilityHint(externalName == nil ? "Opens project" : "Opens external folder")
     }
 
     private func management(_ entry: Entry) -> some View {
@@ -1150,11 +1313,12 @@ struct WorkbenchView: View {
                         .controlSize(.large)
                         .disabled(Int(query) == nil)
                 } else if searchMode == "Command Palette" {
-                    let commands = ["Quick Open", "Project Search"] + (model.file == nil ? [] : ["Find in File", "Go to Line", "Save", "Toggle Comment", "Matching Delimiter"] + (model.buffers[model.file ?? []]?.large == true ? [] : ["Fold / Unfold", "Add Cursor", "Clear Extra Cursors"]))
+                    let commands = ["Quick Open", "Project Search", "Toggle Zen Mode"] + (model.file == nil ? [] : ["Find in File", "Go to Line", "Save", "Toggle Comment", "Matching Delimiter"] + (model.buffers[model.file ?? []]?.large == true ? [] : ["Fold / Unfold", "Add Cursor", "Clear Extra Cursors"]))
                     List(commands.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }, id: \.self) { command in
                         Button(command) {
                             switch command {
                             case "Save": searchMode = nil; model.run { try await model.save() }
+                            case "Toggle Zen Mode": searchMode = nil; zenMode.toggle()
                             case "Add Cursor", "Clear Extra Cursors", "Toggle Comment", "Matching Delimiter", "Fold / Unfold":
                                 searchMode = nil
                                 editorCommand(command)
@@ -1205,6 +1369,7 @@ struct WorkbenchView: View {
                 if let searchError { Text(searchError).foregroundStyle(.secondary).padding() }
                 Spacer(minLength: 0)
             }
+            .workbenchList()
             .navigationTitle(searchMode ?? "Search")
             .toolbar { Button("Done") { searchMode = nil } }
             .confirmationDialog("Replace all matches in this file?", isPresented: Binding(
@@ -1451,6 +1616,13 @@ struct WorkbenchView: View {
                 Button("Close Without Saving", role: .destructive) { closing = true }
             }
             splitActions(available: allowSplit)
+            if zenMode {
+                Button("Quick Open") { beginSearch("Quick Open") }.keyboardShortcut("p")
+                Button("Project Search") { beginSearch("Project Search") }.keyboardShortcut("f", modifiers: [.command, .shift])
+                Button("Toggle Explorer") { zenMode = false; sidebar = true; compactExplorer = true }.keyboardShortcut("b")
+            } else {
+                Button("Enter Zen Mode") { zenMode = true }
+            }
         } label: {
             Image(systemName: "ellipsis").frame(width: 44, height: 44)
                 .contentShape(Rectangle()).foregroundStyle(palette.secondary)
@@ -1458,14 +1630,23 @@ struct WorkbenchView: View {
         .accessibilityLabel("File options")
     }
 
-    private func editor(allowSplit: Bool) -> some View {
+    private var exitZen: some View {
+        chromeIcon("Exit Zen Mode", "arrow.down.right.and.arrow.up.left") { zenMode = false }
+    }
+
+    private func editor(showSplit: Bool, canRequestSplit: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            if !model.tabs.isEmpty { tabs; divider }
+            if !zenMode && !model.tabs.isEmpty { tabs; divider }
             if let file = model.file {
                 HStack(spacing: 0) {
+                    if zenMode { exitZen }
                     breadcrumb(file)
                     Spacer(minLength: 4)
-                    if let filename = file.last, PreviewKind(filename: filename) != nil {
+                    if zenMode {
+                        chromeIcon("Command Palette", "command") { beginSearch("Command Palette") }
+                            .keyboardShortcut("p", modifiers: [.command, .shift])
+                    }
+                    if !zenMode, let filename = file.last, PreviewKind(filename: filename) != nil {
                         chromeIcon("Open Preview", "eye") { openPreview(file) }
                     }
                     Button { model.run { try await model.save() } } label: {
@@ -1475,17 +1656,21 @@ struct WorkbenchView: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(palette.accent)
                     .keyboardShortcut("s")
-                    fileOptions(file, allowSplit: allowSplit)
+                    fileOptions(file, allowSplit: canRequestSplit)
                 }.padding(.leading, 12)
                 divider
                 HStack(spacing: 0) {
                     pane(file, primary: true).frame(maxWidth: .infinity)
-                    if allowSplit, let secondary = model.secondary, secondary != file {
+                    if showSplit, let secondary = model.secondary, secondary != file {
                         Rectangle().fill(palette.separator).frame(width: 1)
                         pane(secondary, primary: false).frame(maxWidth: .infinity)
                     }
                 }
             } else {
+                if zenMode {
+                    exitZen
+                    divider
+                }
                 VStack(spacing: 12) {
                     Image(systemName: "doc.text").font(.largeTitle).foregroundStyle(palette.secondary)
                     Text("Select a file").font(.title3.weight(.semibold))

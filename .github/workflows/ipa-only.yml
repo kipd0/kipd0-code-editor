@@ -10,6 +10,7 @@ on:
       - milestone-8-github
       - milestone-9-advanced-remote
       - milestone-10-release
+      - milestone-11-ui-redesign
     paths:
       - 'ios/**'
       - '.github/workflows/ipa-only.yml'

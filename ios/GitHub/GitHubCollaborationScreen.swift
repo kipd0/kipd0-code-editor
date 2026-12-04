@@ -7,24 +7,30 @@ struct GitHubDiscussionsScreen: View {
 
     var body: some View {
         List {
-            NavigationLink("Browse \(kind.title)") {
+            NavigationLink {
                 GitHubPagedList(title: kind.title, fetch: { try await api.discussions(repo, kind: kind, page: $0) }) { item in
                     NavigationLink {
                         GitHubDiscussionScreen(api: api, repo: repo, kind: kind, initial: item)
                     } label: {
-                        VStack(alignment: .leading) {
-                            Text(verbatim: api.display("#\(item.number) \(item.title)"))
-                            Text(verbatim: api.display(item.state)).font(.caption).foregroundStyle(.secondary)
-                        }
+                        WorkbenchScreenRow(title: api.display("#\(item.number) \(item.title)"),
+                                           detail: api.display(item.merged == true ? "Merged" : item.state),
+                                           symbol: kind == .pull ? "arrow.triangle.branch" : "exclamationmark.circle")
                     }
                 }
+            } label: {
+                WorkbenchScreenRow(title: "Browse \(kind.title)", symbol: "list.bullet")
             }
+            .workbenchRow()
             if !repo.archived {
-                NavigationLink("New \(kind.singular)") {
+                NavigationLink {
                     GitHubComposeScreen(api: api, repo: repo, kind: kind)
+                } label: {
+                    WorkbenchScreenRow(title: "New \(kind.singular)", symbol: "square.and.pencil")
                 }
+                .workbenchRow()
             }
         }
+        .workbenchList()
         .navigationTitle(kind.title)
     }
 }
@@ -63,9 +69,10 @@ private struct GitHubDiscussionScreen: View {
                         }
                     }
                 }
-            }
+            }.workbenchRow()
             if !repo.archived { collaborationActions }
         }
+        .workbenchList()
         .navigationTitle("#\(item.number)")
         .toolbar { Button("Refresh") { load() }.disabled(operation.busy) }
         .modifier(GitHubActivity(operation: operation))
@@ -105,7 +112,7 @@ private struct GitHubDiscussionScreen: View {
             if kind == .issue || (refreshed != nil && item.merged == false) {
                 Button(stateAction, role: open ? .destructive : nil) { confirm = true }
             }
-        }
+        }.workbenchRow()
     }
 }
 
@@ -115,22 +122,27 @@ struct GitHubReleasesScreen: View {
 
     var body: some View {
         List {
-            NavigationLink("Browse Releases") {
+            NavigationLink {
                 GitHubPagedList(title: "Releases", fetch: { try await api.releases(repo, page: $0) }) { release in
                     NavigationLink {
                         GitHubReleaseScreen(api: api, repo: repo, release: release)
                     } label: {
-                        VStack(alignment: .leading) {
-                            Text(verbatim: api.display(release.name ?? release.tagName))
-                            Text(verbatim: api.display(release.tagName)).font(.caption).foregroundStyle(.secondary)
-                        }
+                        WorkbenchScreenRow(title: api.display(release.name ?? release.tagName),
+                                           detail: api.display(release.tagName), symbol: "tag")
                     }
                 }
+            } label: {
+                WorkbenchScreenRow(title: "Browse Releases", symbol: "tag")
             }
+            .workbenchRow()
             if !repo.archived {
-                NavigationLink("Draft Release") { GitHubComposeScreen(api: api, repo: repo, kind: nil) }
+                NavigationLink {
+                    GitHubComposeScreen(api: api, repo: repo, kind: nil)
+                } label: { WorkbenchScreenRow(title: "Draft Release", symbol: "square.and.pencil") }
+                .workbenchRow()
             }
         }
+        .workbenchList()
         .navigationTitle("Releases")
     }
 }
@@ -150,15 +162,16 @@ private struct GitHubReleaseScreen: View {
                 if let url = GitHubAPI.url(host: "github.com", path: Array(repo.path.dropFirst()) + ["releases"]) {
                     Link("Open Releases on GitHub", destination: url)
                 }
-            }
+            }.workbenchRow()
             if !release.assets.isEmpty {
                 Section("Assets") {
                     ForEach(release.assets) { asset in
                         LabeledContent(api.display(asset.name), value: ByteCountFormatter.string(fromByteCount: asset.size, countStyle: .file))
                     }
-                }
+                }.workbenchRow()
             }
         }
+        .workbenchList()
         .navigationTitle(api.display(release.name ?? release.tagName))
     }
 }
@@ -188,10 +201,11 @@ private struct GitHubComposeScreen: View {
                     }
                     if kind == nil { TextField("Tag", text: $tag) }
                     TextField("Description (optional)", text: $bodyText, axis: .vertical).lineLimit(3...10)
-                }
-                Button(action) { submit() }.disabled(!valid)
+                }.workbenchRow()
+                Button(action) { submit() }.disabled(!valid).workbenchRow()
             }
         }
+        .workbenchList()
         .navigationTitle(action)
         .modifier(GitHubActivity(operation: operation))
         .onAppear { if base.isEmpty { base = api.display(repo.defaultBranch) } }

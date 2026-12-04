@@ -67,6 +67,15 @@ final class PersistenceTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 10), .completed, app.debugDescription)
         XCTAssertEqual(source.value as? String, "// let answer = 42")
 
+        button("Command Palette")
+        button("Toggle Zen Mode")
+        XCTAssertTrue(app.buttons["Exit Zen Mode"].waitForExistence(timeout: 10))
+        XCTAssertEqual(source.value as? String, "// let answer = 42")
+        XCTAssertFalse(app.buttons["Projects"].exists)
+        button("Exit Zen Mode")
+        XCTAssertTrue(app.buttons["Projects"].waitForExistence(timeout: 10))
+        XCTAssertEqual(source.value as? String, "// let answer = 42")
+
         button("Settings")
         let autosave = app.switches["settings.autosave"]
         func setAutosave(_ enabled: Bool) {

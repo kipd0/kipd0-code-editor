@@ -8,23 +8,26 @@ struct GitHubActionsScreen: View {
     var body: some View {
         List {
             Section {
-                NavigationLink("Workflows") {
+                NavigationLink {
                     GitHubPagedList(title: "Workflows", fetch: { try await api.workflows(repo, page: $0) }) { workflow in
                         NavigationLink {
                             GitHubWorkflowScreen(api: api, repo: repo, workflow: workflow)
                         } label: {
-                            VStack(alignment: .leading) {
-                                Text(verbatim: api.display(workflow.name))
-                                Text(verbatim: api.display(workflow.state)).font(.caption).foregroundStyle(.secondary)
-                            }
+                            WorkbenchScreenRow(title: api.display(workflow.name), detail: api.display(workflow.state),
+                                               symbol: "point.3.filled.connected.trianglepath.dotted")
                         }
                     }
+                } label: {
+                    WorkbenchScreenRow(title: "Workflows", symbol: "point.3.filled.connected.trianglepath.dotted")
                 }
-                NavigationLink("Recent Runs") { GitHubRunsScreen(api: api, repo: repo, workflow: nil) }
+                NavigationLink {
+                    GitHubRunsScreen(api: api, repo: repo, workflow: nil)
+                } label: { WorkbenchScreenRow(title: "Recent Runs", symbol: "clock.arrow.circlepath") }
             } footer: {
                 Text("Actions builds the committed branch or tag on GitHub. For uncommitted local files, use Remote Builds over SSH.")
-            }
+            }.workbenchRow()
         }
+        .workbenchList()
         .navigationTitle("Actions")
     }
 }
@@ -42,9 +45,11 @@ private struct GitHubWorkflowScreen: View {
     var body: some View {
         Form {
             Section {
-                Text(verbatim: api.display(workflow.path))
-                NavigationLink("Workflow Runs") { GitHubRunsScreen(api: api, repo: repo, workflow: workflow) }
-            }
+                Text(verbatim: api.display(workflow.path)).font(.callout.monospaced()).textSelection(.enabled)
+                NavigationLink {
+                    GitHubRunsScreen(api: api, repo: repo, workflow: workflow)
+                } label: { WorkbenchScreenRow(title: "Workflow Runs", symbol: "clock.arrow.circlepath") }
+            }.workbenchRow()
             if workflow.state == "active" && !repo.archived {
                 Section {
                     TextField("Branch or tag", text: $ref)
@@ -60,8 +65,10 @@ private struct GitHubWorkflowScreen: View {
                 } footer: {
                     Text("Requires workflow_dispatch on the repository’s default branch. Use the workflow’s input names and defaults. The selected ref determines the committed source.")
                 }
+                .workbenchRow()
             }
         }
+        .workbenchList()
         .navigationTitle(api.display(workflow.name))
         .modifier(GitHubActivity(operation: operation))
         .onAppear { if ref.isEmpty { ref = api.display(repo.defaultBranch) } }
@@ -94,11 +101,13 @@ private struct GitHubRunsScreen: View {
             NavigationLink {
                 GitHubRunScreen(api: api, repo: repo, initial: run)
             } label: {
-                VStack(alignment: .leading) {
-                    Text(verbatim: api.display("#\(run.runNumber) \(run.displayTitle)"))
-                    Text(verbatim: api.display("\(run.headBranch ?? String(run.headSha.prefix(12))) · \(run.conclusion ?? run.status)"))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                WorkbenchScreenRow(
+                    title: api.display("#\(run.runNumber) \(run.displayTitle)"),
+                    detail: api.display("\(run.headBranch ?? String(run.headSha.prefix(12))) · \(run.conclusion ?? run.status)"),
+                    symbol: run.status == "completed"
+                        ? (run.conclusion == "success" ? "checkmark.circle" : "exclamationmark.circle")
+                        : "clock"
+                )
             }
         }
     }
@@ -118,7 +127,7 @@ private struct GitHubRunScreen: View {
     var body: some View {
         Form {
             Section {
-                Text(verbatim: api.display(run.displayTitle))
+                Text(verbatim: api.display(run.displayTitle)).font(.headline)
                 LabeledContent("Status", value: api.display(run.status))
                 if let conclusion = run.conclusion { LabeledContent("Conclusion", value: api.display(conclusion)) }
                 LabeledContent("Attempt", value: String(run.runAttempt))
@@ -126,14 +135,18 @@ private struct GitHubRunScreen: View {
                 LabeledContent("Commit", value: api.display(String(run.headSha.prefix(12))))
                 LabeledContent("Event", value: api.display(run.event))
                 LabeledContent("Created", value: api.display(run.createdAt))
-            }
+            }.workbenchRow()
             Section {
-                NavigationLink("Jobs and Logs") { GitHubJobsScreen(api: api, repo: repo, run: run) }
-                NavigationLink("Artifacts") { GitHubArtifactsScreen(api: api, repo: repo, run: run) }
+                NavigationLink {
+                    GitHubJobsScreen(api: api, repo: repo, run: run)
+                } label: { WorkbenchScreenRow(title: "Jobs and Logs", symbol: "text.alignleft") }
+                NavigationLink {
+                    GitHubArtifactsScreen(api: api, repo: repo, run: run)
+                } label: { WorkbenchScreenRow(title: "Artifacts", symbol: "archivebox") }
                 if let url = GitHubAPI.url(host: "github.com", path: Array(repo.path.dropFirst()) + ["actions", "runs", String(run.id)]) {
                     Link("Open Run on GitHub", destination: url)
                 }
-            }
+            }.workbenchRow()
             if !repo.archived {
                 Section("Manage run") {
                     if run.status != "completed" {
@@ -142,9 +155,10 @@ private struct GitHubRunScreen: View {
                         actionButton(.rerun)
                         if ["failure", "timed_out", "cancelled"].contains(run.conclusion ?? "") { actionButton(.rerunFailed) }
                     }
-                }
+                }.workbenchRow()
             }
         }
+        .workbenchList()
         .navigationTitle("Run #\(run.runNumber)")
         .toolbar { Button("Refresh") { load() }.disabled(operation.busy) }
         .modifier(GitHubActivity(operation: operation))
@@ -186,7 +200,8 @@ private struct GitHubJobsScreen: View {
             NavigationLink {
                 GitHubJobScreen(api: api, repo: repo, job: job)
             } label: {
-                LabeledContent(api.display(job.name), value: api.display(job.conclusion ?? job.status))
+                WorkbenchScreenRow(title: api.display(job.name), detail: api.display(job.conclusion ?? job.status),
+                                   symbol: "text.alignleft")
             }
         }
     }
@@ -216,28 +231,24 @@ private struct GitHubJobScreen: View {
                     Text("Logs are available after the job completes. Refresh Jobs for the latest status.")
                         .foregroundStyle(.secondary)
                 }
-            }
+            }.workbenchRow()
             if let steps = job.steps, !steps.isEmpty {
                 Section("Steps") {
                     ForEach(steps) { step in
                         LabeledContent(api.display(step.name), value: api.display(step.conclusion ?? step.status))
                     }
-                }
+                }.workbenchRow()
             }
         }
+        .workbenchList()
         .navigationTitle(api.display(job.name))
         .modifier(GitHubActivity(operation: operation))
         .sheet(isPresented: $showingLog, onDismiss: { log = nil }) {
             NavigationStack {
-                ScrollView {
-                    Text(verbatim: log?.isEmpty == false ? (log ?? "") : "The job log is empty.")
-                        .font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding()
-                }
-                .navigationTitle("Job Log")
-                .toolbar { Button("Done") { showingLog = false } }
+                WorkbenchLogOutput(text: log?.isEmpty == false ? (log ?? "") : "The job log is empty.")
+                    .workbenchList()
+                    .navigationTitle("Job Log")
+                    .toolbar { Button("Done") { showingLog = false } }
             }
         }
     }
@@ -253,8 +264,10 @@ private struct GitHubArtifactsScreen: View {
             NavigationLink {
                 GitHubArtifactScreen(api: api, repo: repo, artifact: artifact)
             } label: {
-                LabeledContent(api.display(artifact.name), value: artifact.expired ? "Expired" : ByteCountFormatter.string(
-                    fromByteCount: Int64(artifact.sizeInBytes), countStyle: .file))
+                WorkbenchScreenRow(title: api.display(artifact.name),
+                                   detail: artifact.expired ? "Expired" : ByteCountFormatter.string(
+                                       fromByteCount: Int64(artifact.sizeInBytes), countStyle: .file),
+                                   symbol: "doc.zipper")
             }
         }
     }
@@ -270,22 +283,25 @@ private struct GitHubArtifactScreen: View {
 
     var body: some View {
         Form {
-            if artifact.expired {
-                Text("This artifact has expired.")
-            } else if artifact.sizeInBytes > GitHubArtifact.limit {
-                Text("This artifact exceeds the 64 MiB export limit. Download it from GitHub.")
-            } else {
-                if let expiry = artifact.expiresAt { LabeledContent("Expires", value: api.display(expiry)) }
-                Button("Download ZIP and Save to Files") {
-                    operation.run {
-                        let bytes = try await api.artifactZIP(repo, artifact: artifact)
-                        try Task.checkCancellation()
-                        file = ExportFile(bytes)
-                        exporting = true
+            Section {
+                if artifact.expired {
+                    Text("This artifact has expired.")
+                } else if artifact.sizeInBytes > GitHubArtifact.limit {
+                    Text("This artifact exceeds the 64 MiB export limit. Download it from GitHub.")
+                } else {
+                    if let expiry = artifact.expiresAt { LabeledContent("Expires", value: api.display(expiry)) }
+                    Button("Download ZIP and Save to Files") {
+                        operation.run {
+                            let bytes = try await api.artifactZIP(repo, artifact: artifact)
+                            try Task.checkCancellation()
+                            file = ExportFile(bytes)
+                            exporting = true
+                        }
                     }
                 }
-            }
+            }.workbenchRow()
         }
+        .workbenchList()
         .navigationTitle(api.display(artifact.name))
         .modifier(GitHubActivity(operation: operation))
         .fileExporter(isPresented: $exporting, document: file, contentType: .zip,
