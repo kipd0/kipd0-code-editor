@@ -31,6 +31,13 @@ struct LSPRoot {
         }
         return parts.reduce(url) { $0.appendingPathComponent($1, isDirectory: false) }.absoluteString
     }
+    func documentRoot(mappedTo workspace: LSPRoot?) -> LSPRoot {
+        guard let workspace,
+              url.path.utf8.elementsEqual(workspace.url.path.utf8) || url.path.utf8.starts(with: (workspace.url.path + "/").utf8)
+        else { return self }
+        return workspace
+    }
+
     func local(_ uri: String) -> [String]? {
         guard let c = URLComponents(string: uri), c.scheme == "file", (c.host ?? "").isEmpty,
             c.user == nil, c.password == nil, c.port == nil, c.query == nil, c.fragment == nil

@@ -184,6 +184,15 @@ private final class LineGutter: UIView {
 
 struct SourceEditor: UIViewRepresentable {
     static let command = Notification.Name("WorkbenchEditorCommand")
+    struct ActionState: Equatable {
+        let canUndo: Bool
+        let canRedo: Bool
+        let canComment: Bool
+    }
+
+    let path: [String]
+    let onFocus: () -> Void
+    let onActions: (ActionState) -> Void
     let symbols: String
     static let highlightLimit = 150_000
     let text: String
@@ -201,7 +210,11 @@ struct SourceEditor: UIViewRepresentable {
     init(symbols: String, text: String, selection: NSRange, revision: Int,
          onEdit: @escaping (String, NSRange?, Int) -> Void, onSelect: @escaping (NSRange) -> Void,
          size: Double, filename: String, primary: Bool, notify: @escaping (String) -> Void,
-         onCursor: ((Int, Int) -> Void)? = nil) {
+         onCursor: ((Int, Int) -> Void)? = nil, path: [String], onFocus: @escaping () -> Void,
+         onActions: @escaping (ActionState) -> Void) {
+        self.path = path
+        self.onFocus = onFocus
+        self.onActions = onActions
         self.symbols = symbols
         self.text = text
         self.selection = selection
@@ -232,7 +245,9 @@ struct SourceEditor: UIViewRepresentable {
         }
 
         @objc private func command(_ notification: Notification) {
-            guard parent.primary, let view = editor else { return }
+            let target = notification.userInfo?["path"] as? [String]
+            guard target.map({ $0 == parent.path }) ?? parent.primary, let view = editor else { return }
+            defer { reportActions(view) }
             if let change = notification.object as? LiteralReplacement {
                 guard view.markedTextRange == nil, view.text.utf8.elementsEqual(change.original.utf8) else {
                     parent.notify("The source or text composition changed. Review the replacement again.")
@@ -252,10 +267,8 @@ struct SourceEditor: UIViewRepresentable {
             switch notification.object as? String {
             case "Undo":
                 if let manager = view.undoManager, manager.canUndo { manager.undo() }
-                else { parent.notify("No editor changes to undo.") }
             case "Redo":
                 if let manager = view.undoManager, manager.canRedo { manager.redo() }
-                else { parent.notify("No editor changes to redo.") }
             case "Format JSON":
                 do {
                     let formatted = try CodeLex.formatJSON(view.text)
@@ -459,6 +472,13 @@ struct SourceEditor: UIViewRepresentable {
             bar.compactScrollEdgeAppearance = appearance
         }
 
+        func textViewDidBeginEditing(_ view: UITextView) {
+            parent.onFocus()
+            reportActions(view)
+        }
+
+        func textViewDidEndEditing(_ view: UITextView) { reportActions(view) }
+
         func textViewShouldBeginEditing(_ view: UITextView) -> Bool {
             updateAccessory(view)
             return true
@@ -519,6 +539,25 @@ struct SourceEditor: UIViewRepresentable {
         private var appliedRevision: Int?
         private var renderedLarge: Bool?
         private var lastNativeSelection: NSRange?
+        private var lastActions: ActionState?
+        private var reportingActions = false
+
+        private func reportActions(_ view: UITextView) {
+            guard !reportingActions else { return }
+            reportingActions = true
+            DispatchQueue.main.async { [weak self, weak view] in
+                guard let self, let view else { return }
+                self.reportingActions = false
+                let editable = view.isEditable && view.markedTextRange == nil
+                let state = ActionState(canUndo: editable && view.undoManager?.canUndo == true,
+                                        canRedo: editable && view.undoManager?.canRedo == true,
+                                        canComment: editable)
+                if self.lastActions != state {
+                    self.lastActions = state
+                    self.parent.onActions(state)
+                }
+            }
+        }
         private var lastCursor: (line: Int, column: Int)?
         init(_ parent: SourceEditor) { self.parent = parent }
 
@@ -532,6 +571,7 @@ struct SourceEditor: UIViewRepresentable {
 
         func textViewDidChange(_ view: UITextView) {
             guard !rendering else { return }
+            reportActions(view)
             if !inserting { extraSelections.removeAll() }
             let range = view.markedTextRange == nil ? view.selectedRange : nil
             lastNativeSelection = range
@@ -541,7 +581,9 @@ struct SourceEditor: UIViewRepresentable {
             if !large || renderedLarge != large || renderedStyle != style { schedule(view) }
         }
         func textViewDidChangeSelection(_ view: UITextView) {
-            guard !rendering, view.markedTextRange == nil else { return }
+            guard !rendering else { return }
+            reportActions(view)
+            guard view.markedTextRange == nil else { return }
             let range = view.selectedRange
             lastNativeSelection = range
             let revision = parent.revision
@@ -553,6 +595,7 @@ struct SourceEditor: UIViewRepresentable {
             }
         }
         func update(_ view: UITextView) {
+            reportActions(view)
             if view.markedTextRange == nil {
                 let revisionChanged = appliedRevision != parent.revision
                 if appliedRevision != nil, revisionChanged {

@@ -86,6 +86,7 @@ final class RustAnalysis: ObservableObject {
         let project: String
         let server: Server
         let root: LSPRoot
+        let documentsRoot: LSPRoot
         let pin: Data
         let usesSavedLogin: Bool
         let restoreOnForeground: Bool
@@ -123,6 +124,10 @@ final class RustAnalysis: ObservableObject {
         guard let approval, approval.usesSavedLogin, let path = workspace?.file else { return false }
         return approval.paths.contains(path) && workspace?.buffers[path]?.large == false
             && workspace?.project == approval.project
+    }
+
+    func canReconnect(to server: Server?) -> Bool {
+        canReconnect && server != nil && approval?.server.id == server?.id
     }
 
     var connectedServer: Server? { ready ? approval?.server : nil }
@@ -194,7 +199,7 @@ final class RustAnalysis: ObservableObject {
 
     func start(
         _ server: Server, secret: String, directory: String, workspace: Workspace,
-        includeOpenRustFiles: Bool = false, restoreOnForeground: Bool = false
+        includeOpenRustFiles: Bool = false, restoreOnForeground: Bool = false, workspaceDirectory: String? = nil
     ) {
         reset()
         do {
@@ -214,7 +219,9 @@ final class RustAnalysis: ObservableObject {
                     $0.first == project && $0.last?.hasSuffix(".rs") == true
                         && workspace.buffers[$0]?.large == false
                 } : [path]
-            let approved = Approval(project: project, server: server, root: root, pin: pin, usesSavedLogin: secret.isEmpty,
+            let mapped = workspaceDirectory.flatMap { try? LSPRoot($0) }
+            let approved = Approval(project: project, server: server, root: root, documentsRoot: root.documentRoot(mappedTo: mapped),
+                                    pin: pin, usesSavedLogin: secret.isEmpty,
                                     restoreOnForeground: restoreOnForeground && secret.isEmpty, paths: Set(targets))
             self.workspace = workspace
             try launch(approved, path: path, secret: secret)
@@ -224,12 +231,12 @@ final class RustAnalysis: ObservableObject {
     private func launch(_ approved: Approval, path: [String], secret: String) throws {
         let root = approved.root
         for target in approved.paths {
-            documents[target] = Document(uri: try root.uri(Array(target.dropFirst())))
+            documents[target] = Document(uri: try approved.documentsRoot.uri(Array(target.dropFirst())))
         }
         try checkDocumentSizes()
         approval = approved
         self.path = path
-        remote = root
+        remote = approved.documentsRoot
         let wire = LSPWire()
         let token = generation
         self.wire = wire

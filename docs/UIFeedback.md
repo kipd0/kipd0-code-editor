@@ -18,28 +18,28 @@ Collect physical iPad feedback here before implementing the fixes together. Pres
 
 ## UI-003 — Consolidate duplicate development-tool entry points
 
-- Status: Open. Priority: Medium.
+- Status: Implemented. Apple CI and device verification pending. One Development Tools launcher opens the shared dock, with server selection and management inside. Priority: Medium.
 - Owner report (first screenshot): Terminal, Servers and Build & Run activity-rail buttons and the toolbar Run menu all open the same bottom dock/window (Problems, Terminal, Build Output, Sync). Multiple buttons for the same destination are unnecessary.
 - Requested behavior: retain just one dedicated button for opening the shared development dock; remove redundant visible launchers for that same window. Preserve every actual tool and operation, including real terminal, server management, Run, Test, Sync & Build, Batch Sync, problems and build output. Make each reachable inside the consolidated interface, and retain safe sync/build reviews, profile selection and existing shortcuts. Suggested placement (implementation decision, not explicitly selected by owner): one clearly labeled development-tools entry in the activity rail, with run/test/build/sync actions within the shared panel; keep separately reachable server configuration inside it. Do not remove functional capabilities simply to reduce buttons.
 - Acceptance: no redundant buttons opening the same dock in the main chrome; all prior operations remain reachable and perform their real actions; panel tabs and session state remain usable.
 
 ## UI-004 — Surface frequent editor actions and remove duplicate split entries
 
-- Status: Open. Priority: Medium.
+- Status: Implemented. Apple CI and device verification pending. Undo, Redo and Toggle Comment are direct controls for the focused editor. The dedicated split control owns split navigation. Priority: Medium.
 - Owner report (second screenshot): Undo, Redo and Toggle Comment are buried in the editor overflow menu, despite frequent use. Split: <filename> entries duplicate the dedicated split button in the main toolbar.
 - Requested behavior: move Undo, Redo and Toggle Comment out of the overflow into directly accessible compact editor controls (suggested placement: near Save in the editor breadcrumb/action row). Remove split entries from the editor overflow; the existing dedicated split control handles all split selection/closing. Preserve keyboard shortcuts, undo history, focus/selection and the active editor pane; show appropriate disabled state where unavailable. Do not remove other overflow actions.
 - Acceptance: all three common actions work in one tap on an active editable file, with no menu opening; split remains fully accessible through its dedicated control; compact widths adapt without clipping or making essential actions unreachable.
 
 ## UI-005 — Remove duplicate Settings button
 
-- Status: Open. Priority: Medium.
+- Status: Implemented. Apple CI and device verification pending. Settings appears in the regular-width activity rail and the compact workspace menu. Priority: Medium.
 - Owner report (third screenshot): both top-toolbar gear and left activity-rail gear open the same Settings screen.
 - Requested behavior: keep only one visible Settings entry in the normal workspace chrome. Suggested placement (not explicitly selected by owner): retain the activity-rail gear and remove the top-toolbar duplicate; compact layouts must still provide Settings access. Preserve all settings and existing keyboard/accessible navigation.
 - Acceptance: exactly one normal visible Settings button on regular-width iPad, opening the existing fully functional Settings screen.
 
 ## UI-006 — Streamline Rust analysis setup and prefill remote Cargo directory
 
-- Status: Open. Priority: Medium (interaction/usability).
+- Status: Implemented. Apple CI and device verification pending. Editor setup opens for the selected server and prefills the Cargo directory from approved or configured project/server paths. Priority: Medium (interaction/usability).
 - Owner report (2026-12-04): tapping Start Rust Analysis in the editor currently requires selecting a server again, opening that server's general management screen, and then tapping Remote Rust Analysis. The active project already has a server selected in the toolbar beside Run. The analysis form also asks the user to manually enter an absolute remote Cargo directory despite the project and remote workspace already being configured.
 - Requested behavior: tapping Start Rust Analysis should open the Remote Rust Analysis configuration directly for the currently selected server, skipping redundant server selection and general server management. Prefill the absolute remote Cargo directory from the selected project's configured remote workspace on that server.
 - Implementation constraints: reuse the existing project/server/root mapping and verified remote path resolution (including relative roots and nested Cargo workspaces); never substitute the local iPad path or guess an absolute server path. Preserve a previously approved valid project/server-specific Cargo directory where applicable; allow manual editing or choosing a nested Cargo directory. If no server is selected or no valid remote workspace mapping can be resolved, show only the necessary selection/configuration step or an actionable error. Never silently switch servers, sync/upload project files or start analysis. Keep host trust, saved login handling, explicit approved-tab consent, path/Cargo.toml validation and optional foreground reconnect intact. Resolve paths using existing safe mechanisms; don't require a live connection merely to display an already known valid configured path.

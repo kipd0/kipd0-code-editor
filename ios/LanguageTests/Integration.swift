@@ -61,16 +61,19 @@ struct GitFailure: LocalizedError {
         let root = args[5]
         let workspace = Workspace()
         defer { RustAnalysis.forgetDirectory(project: "fixture", server: server) }
+        let remoteWorkspace = URL(fileURLWithPath: root).deletingLastPathComponent().path
+        let crate = URL(fileURLWithPath: root).lastPathComponent
+        workspace.file = ["fixture", crate, "src", "main.rs"]
         let path = workspace.file!
         let source = try String(contentsOfFile: root + "/src/main.rs", encoding: .utf8)
         workspace.buffers[path] = .init(text: source, selection: NSRange(location: 0, length: 0))
-        let other = ["fixture", "src", "other.rs"]
+        let other = ["fixture", crate, "src", "other.rs"]
         let otherSource = try String(contentsOfFile: root + "/src/other.rs", encoding: .utf8)
         workspace.buffers[other] = .init(text: otherSource, selection: NSRange(location: 0, length: 0))
         func start(restore: Bool = false) {
             analysis.start(
                 server, secret: "", directory: root, workspace: workspace, includeOpenRustFiles: true,
-                restoreOnForeground: restore)
+                restoreOnForeground: restore, workspaceDirectory: remoteWorkspace)
         }
         func until(_ condition: () -> Bool) async throws {
             for _ in 0..<300 {
@@ -91,6 +94,7 @@ struct GitFailure: LocalizedError {
         analysis.enterForeground()
         analysis.resumeIfRequested()
         precondition(!analysis.active && analysis.canReconnect)
+        precondition(analysis.canReconnect(to: server) && !analysis.canReconnect(to: otherServer))
         // Cancel an established channel and immediately supersede a queued restart.
         analysis.reconnect()
         try await until { analysis.ready }

@@ -29,6 +29,56 @@ private struct SyncConfirmation {
     let message: String
 }
 
+struct RemoteWorkspaceLocation {
+    let project: String
+    let server: Server
+    let folder: String
+
+    static func folderKey(_ server: Server) -> String { "sync.v1." + server.id.uuidString + ".folder" }
+
+    static func defaultFolder(_ projectName: String, server: Server) -> String {
+        let label = "kipd0-" + projectName
+        return SyncPolicy.validName(label) ? label : "kipd0-" + server.id.uuidString
+    }
+
+    static func buildKey(_ project: String, server: Server) -> String {
+        "build.v1." + project + "." + server.credential.account
+    }
+
+    var configuredBuildDirectory: String {
+        let key = Self.buildKey(project, server: server)
+        let defaults = UserDefaults.standard
+        let selected = defaults.string(forKey: key + ".selected") ?? "Default"
+        let profiles = try? JSONDecoder().decode([String: BuildSettings].self,
+                                                  from: defaults.data(forKey: key + ".profile") ?? Data())
+        let directory = profiles?[selected]?.directory ?? ""
+        return SyncPolicy.validPath(directory) ? directory : ""
+    }
+
+    var configuredAbsolutePath: String? {
+        guard server.root.hasPrefix("/"), SyncPolicy.validName(folder), !folder.hasPrefix(".") else { return nil }
+        let prefix = server.root.hasSuffix("/") ? server.root : server.root + "/"
+        return (try? LSPRoot(prefix + folder))?.url.path
+    }
+
+    private func resolvedKey(hostKey: String) -> String? {
+        let identity = [project, server.credential.account, server.root, folder, hostKey]
+        return (try? JSONEncoder().encode(identity)).map { "sync.resolved.v1." + syncDigest($0) }
+    }
+
+    var previouslyResolved: String? {
+        guard let pin = try? server.trust.read(), pin.count == 32,
+              let key = resolvedKey(hostKey: pin.map({ String(format: "%02x", $0) }).joined()),
+              let path = UserDefaults.standard.string(forKey: key) else { return nil }
+        return (try? LSPRoot(path))?.url.path
+    }
+
+    func rememberResolved(_ path: String, hostKey: String) {
+        guard (try? LSPRoot(path)) != nil, let key = resolvedKey(hostKey: hostKey) else { return }
+        UserDefaults.standard.set(path, forKey: key)
+    }
+}
+
 @MainActor
 struct SyncPanel: View {
     @ObservedObject var workspace: Workspace
@@ -56,7 +106,6 @@ struct SyncPanel: View {
     let builds: Bool
     let embedded: Bool
     let showEditor: () -> Void
-    private let requestedAction: Binding<BuildAction>?
     private let onSyncStatus: (String?) -> Void
     private let onBuildLocations: ([BuildLocation]) -> Void
     private let openBuildLocation: ((BuildLocation) -> Void)?
@@ -78,8 +127,7 @@ struct SyncPanel: View {
         Binding(get: { settings }, set: { saveProfile($0, named: selectedProfile) })
     }
     @AppStorage private var history: Data
-    @State private var selectedAction = BuildAction.build
-    private var action: BuildAction { requestedAction?.wrappedValue ?? selectedAction }
+    @State private var action = BuildAction.build
     @State private var output = BuildOutput()
     @State private var log = ""
     @State private var locations = [BuildLocation]()
@@ -89,19 +137,18 @@ struct SyncPanel: View {
     @State private var filename = ""
 
     init(workspace: Workspace, project: String, server: Server, secret: Binding<String>,
-         builds: Bool = false, embedded: Bool = false, requestedAction: Binding<BuildAction>? = nil,
+         builds: Bool = false, embedded: Bool = false,
          onSyncStatus: @escaping (String?) -> Void = { _ in },
          onBuildLocations: @escaping ([BuildLocation]) -> Void = { _ in },
          openBuildLocation: ((BuildLocation) -> Void)? = nil,
          showEditor: @escaping () -> Void = {}) {
         self.builds = builds
         self.embedded = embedded
-        self.requestedAction = requestedAction
         self.onSyncStatus = onSyncStatus
         self.onBuildLocations = onBuildLocations
         self.openBuildLocation = openBuildLocation
         self.showEditor = showEditor
-        let keyPrefix = "build.v1." + project + "." + server.credential.account
+        let keyPrefix = RemoteWorkspaceLocation.buildKey(project, server: server)
         historyKey = keyPrefix + ".history"
         _persistentJobs = AppStorage(wrappedValue: false, keyPrefix + (builds ? ".jobHelper" : ".syncHelper"))
         _profileData = AppStorage(wrappedValue: Data(), keyPrefix + ".profile")
@@ -112,8 +159,9 @@ struct SyncPanel: View {
         self.server = server
         _secret = secret
         let key = "sync.v1." + server.id.uuidString
-        let label = "kipd0-" + (workspace.externalNames[project] ?? project)
-        _folder = AppStorage(wrappedValue: SyncPolicy.validName(label) ? label : "kipd0-" + server.id.uuidString, key + ".folder")
+        _folder = AppStorage(wrappedValue: RemoteWorkspaceLocation.defaultFolder(workspace.externalNames[project] ?? project,
+                                                                                 server: server),
+                             RemoteWorkspaceLocation.folderKey(server))
         _exclude = AppStorage(wrappedValue: "", key + ".exclude")
         _include = AppStorage(wrappedValue: "", key + ".include")
     }
@@ -181,8 +229,10 @@ struct SyncPanel: View {
                     .frame(maxWidth: 120, alignment: .leading)
                     .accessibilityLabel("SSH server \(server.label)")
                 if builds {
-                    Picker("Action", selection: requestedAction ?? $selectedAction) {
-                        ForEach(BuildAction.allCases, id: \.self) { Text($0.rawValue) }
+                    Picker("Action", selection: $action) {
+                        ForEach(BuildAction.allCases, id: \.self) { action in
+                            Text(action == .build ? "Sync & Build" : action.rawValue).tag(action)
+                        }
                     }.labelsHidden().disabled(task != nil)
                 }
                 operationControls
@@ -305,7 +355,7 @@ struct SyncPanel: View {
                 }.disabled(!canCreateProfile)
             }
             if !embedded {
-                Picker("Action", selection: requestedAction ?? $selectedAction) {
+                Picker("Action", selection: $action) {
                     ForEach(BuildAction.allCases, id: \.self) { Text($0.rawValue) }
                 }
             }
@@ -494,6 +544,12 @@ struct SyncPanel: View {
                     defer { if scoped { root.stopAccessingSecurityScopedResource() } }
                     let files = try SyncFiles(root: root, client: client, profileRoot: server.root, folder: folder,
                                               checkCancellation: job.checkCancellation)
+                    defer {
+                        if server.shell != "PowerShell", (try? files.kind("")) == .directory {
+                            RemoteWorkspaceLocation(project: project, server: server, folder: folder)
+                                .rememberResolved(files.destination, hostKey: files.hostKey)
+                        }
+                    }
                     let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                         .appendingPathComponent("ProjectSync-v1", isDirectory: true)
                     let store = try SyncStore(directory: directory, workspace: [project, files.localID],

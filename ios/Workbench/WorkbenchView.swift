@@ -12,17 +12,15 @@ private enum Naming {
 }
 
 private enum WorkbenchActivity: String, CaseIterable {
-    case explorer = "Explorer", search = "Search", git = "Source Control", terminal = "Terminal"
-    case servers = "Servers", build = "Build & Run", github = "GitHub", settings = "Settings"
+    case explorer = "Explorer", search = "Search", git = "Source Control"
+    case development = "Development Tools", github = "GitHub", settings = "Settings"
 
     var icon: String {
         switch self {
         case .explorer: return "doc.on.doc"
         case .search: return "magnifyingglass"
         case .git: return "point.topleft.down.curvedto.point.bottomright.up"
-        case .terminal: return "terminal"
-        case .servers: return "server.rack"
-        case .build: return "shippingbox"
+        case .development: return "terminal"
         case .github: return "chevron.left.forwardslash.chevron.right"
         case .settings: return "gearshape"
         }
@@ -194,7 +192,6 @@ struct WorkbenchView: View {
     @State private var configuredServers: [Server] = []
     @State private var selectedServer: Server?
     @State private var remotePanelID = UUID()
-    @State private var buildAction = BuildAction.build
     @State private var buildLocations: [BuildLocation] = []
     @State private var syncStatus: String?
     @State private var settings = false
@@ -211,6 +208,10 @@ struct WorkbenchView: View {
     @State private var gitRefresh = 0
     @State private var gitError: String?
     @State private var cursor: Cursor?
+    @State private var focusedEditor: [String]?
+    @State private var editorActions: [[String]: SourceEditor.ActionState] = [:]
+    @State private var rustSetup = false
+    @State private var manageAfterRustSetup = false
     private struct Cursor: Equatable {
         let path: [String]
         let line: Int
@@ -352,6 +353,7 @@ struct WorkbenchView: View {
         .task { model.run { try await model.start() } }
         .onChange(of: model.project) { project in
             closeToolbarSearch()
+            rustSetup = false
             terminals.activate(project)
             if let project {
                 let data = UserDefaults.standard.data(forKey: WorkbenchServerProfiles.key(project)) ?? Data()
@@ -368,6 +370,8 @@ struct WorkbenchView: View {
             gitMarkers = [:]
             gitError = nil
             cursor = nil
+            focusedEditor = nil
+            editorActions = [:]
         }
         .task(id: model.project.map { "\($0)/\(gitRefresh)" }) { await refreshGit() }
         .onReceive(model.workingTreeChanges) { gitRefresh += 1 }
@@ -396,7 +400,17 @@ struct WorkbenchView: View {
             case .failure(let error): if (error as NSError).code != NSUserCancelledError { model.error = error.localizedDescription }
             }
         }
-        .sheet(isPresented: $rustTools) { AnalysisPanel(analysis: model.analysis) }
+        .onChange(of: model.file) { _ in focusedEditor = nil }
+        .onChange(of: model.tabs) { tabs in editorActions = editorActions.filter { tabs.contains($0.key) } }
+        .sheet(isPresented: $rustTools) {
+            AnalysisPanel(analysis: model.analysis, reconnectServer: selectedServer)
+        }
+        .sheet(isPresented: $rustSetup, onDismiss: {
+            if manageAfterRustSetup {
+                manageAfterRustSetup = false
+                servers = model.project != nil
+            }
+        }) { rustSetupSheet }
         .sheet(isPresented: $github) { GitHubDashboard(workspace: model) }
         .sheet(item: $gitSelection) { GitPanel(workspace: model, selection: $0) }
         .sheet(isPresented: $servers) {
@@ -528,20 +542,12 @@ struct WorkbenchView: View {
                         Spacer(minLength: 6)
                     }
                     if model.busy { ProgressView().controlSize(.small).padding(.horizontal, 5) }
-                    if wide {
-                        if detailed { connectionControl }
-                        runControl
-                        chromeIcon("Command Palette", "command") { beginSearch("Command Palette") }
-                            .keyboardShortcut("p", modifiers: [.command, .shift])
-                        splitAndPreviewMenu(width: width)
-                        chromeIcon("Settings", "gearshape") { settings = true }
-                    } else {
-                        chromeIcon("Development panel", "rectangle.bottomthird.inset.filled") {
-                            toggleDock(dockTab, wide: wide)
-                        }
-                        .accessibilityValue(dockIsOpen(wide: wide) ? "Shown" : "Hidden")
-                    }
-                    workspaceMenu(wide: wide, detailed: detailed)
+                    if wide { connectionControl }
+                    else { compactDevelopmentButton }
+                    chromeIcon("Command Palette", "command") { beginSearch("Command Palette") }
+                        .keyboardShortcut("p", modifiers: [.command, .shift])
+                    splitAndPreviewMenu(width: width)
+                    workspaceMenu(wide: wide)
                 } else {
                     Text("kipd0").font(.headline).padding(.leading, 16)
                     Spacer()
@@ -559,10 +565,12 @@ struct WorkbenchView: View {
     private var connectionControl: some View {
         Menu {
             serverChoices
+            if configuredServers.isEmpty {
+                Text("Add a profile in Development Tools → Servers.")
+            }
         } label: {
-            let live = terminals.connectedServer
-            let label = (live ?? selectedServer)?.label
-            let connected = live != nil
+            let label = selectedServer?.label
+            let connected = selectedServer != nil && terminals.connectedServer == selectedServer
             HStack(spacing: 6) {
                 Image(systemName: connected ? "circle.fill" : "circle")
                     .font(.system(size: 7, weight: .semibold))
@@ -590,63 +598,22 @@ struct WorkbenchView: View {
                 }
             }
         }
-        Button("Manage Servers…") { servers = true }
     }
 
-    private var runControl: some View {
+    private var compactDevelopmentButton: some View {
+        chromeIcon("Development Tools", "terminal") { toggleDock(dockTab, wide: false) }
+            .accessibilityValue(dockIsOpen(wide: false) ? "Shown" : "Hidden")
+    }
+
+    private func workspaceMenu(wide: Bool) -> some View {
         Menu {
-            buildChoices
-        } label: {
-            Label("Run", systemImage: "play.fill").font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 13).frame(height: 30)
-                .foregroundStyle(palette.onRun)
-                .background(palette.run, in: RoundedRectangle(cornerRadius: 6))
-                .frame(minHeight: 44).contentShape(Rectangle())
-        }
-        .accessibilityLabel("Run")
-        .help("Remote run, test and build")
-    }
-
-    @ViewBuilder
-    private var buildChoices: some View {
-        Button("Run") { showBuild(.run) }
-        Button("Test") { showBuild(.test) }
-        Button("Sync & Build") { showBuild(.build) }
-        Button("Batch Sync") { revealDock(.sync) }
-        if selectedServer == nil { Button("Configure SSH Server…") { servers = true } }
-    }
-
-    private func showBuild(_ action: BuildAction) {
-        buildAction = action
-        revealDock(.build)
-    }
-
-    private func workspaceMenu(wide: Bool, detailed: Bool) -> some View {
-        Menu {
-            if !wide {
-                Button("Command Palette") { beginSearch("Command Palette") }
-                    .keyboardShortcut("p", modifiers: [.command, .shift])
-            }
             Button("Quick Open") { beginSearch("Quick Open") }.keyboardShortcut("p")
             Button("Project Search") { beginSearch("Project Search") }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
             if !wide {
                 Button("Source Control") { showSourceControl(wide: false) }
-                Menu("Development Tools") {
-                    ForEach(WorkbenchDockTab.allCases, id: \.self) { tab in
-                        Button(tab.rawValue) { revealDock(tab) }
-                    }
-                    Button("Hide Panel") { hideDock() }
-                }
-                Menu("Servers") { serverChoices }
-                Menu("Run") { buildChoices }
                 Button("GitHub") { github = true }
                 Button("Settings") { settings = true }
-            }
-            if wide {
-                Button("Problems") { revealDock(.problems) }
-                Button("Sync") { revealDock(.sync) }
-                if !detailed { Menu("Servers") { serverChoices } }
             }
             Button("Rust language tools") { rustTools = true }
             Button("Enter Zen Mode") { zenMode = true }
@@ -687,16 +654,13 @@ struct WorkbenchView: View {
             ForEach(WorkbenchActivity.allCases, id: \.self) { activity in
                 let navigatorVisible = navigatorDrawer ? compactExplorer : (previewPath == nil ? sidebar : previewExplorer)
                 let selected = (navigator == activity && navigatorVisible) ||
-                    (dockIsOpen(wide: wide) && ((activity == .terminal && dockTab == .terminal) ||
-                                               (activity == .build && dockTab == .build)))
+                    (dockIsOpen(wide: wide) && activity == .development)
                 Button {
                     switch activity {
                     case .explorer: toggleExplorer(wide: wide, forceDrawer: navigatorDrawer)
                     case .search: beginSearch("Project Search")
                     case .git: showSourceControl(wide: wide && !navigatorDrawer)
-                    case .terminal: toggleDock(.terminal, wide: wide)
-                    case .build: toggleDock(.build, wide: wide)
-                    case .servers: servers = true
+                    case .development: toggleDock(dockTab, wide: wide)
                     case .github: github = true
                     case .settings: settings = true
                     }
@@ -764,7 +728,7 @@ struct WorkbenchView: View {
                             .zIndex(1)
                     }
                 }
-                editor(showSplit: canRequestSplit && editorWidth >= 600, canRequestSplit: canRequestSplit)
+                editor(showSplit: canRequestSplit && editorWidth >= 600, width: editorWidth)
                     .disabled(model.busy)
                     .padding(.trailing, path == nil || full ? 0 : previewWidth)
                     .accessibilityHidden(drawer || full || (dockOpen && !docked))
@@ -815,7 +779,11 @@ struct WorkbenchView: View {
         terminals.reconcile(profiles)
         if configuredServers != profiles { configuredServers = profiles }
         let preferred = UserDefaults.standard.string(forKey: serverSelectionKey(project))
-        updateServer(profiles.first { $0.id.uuidString == preferred } ?? profiles.first)
+        if let preferred {
+            updateServer(profiles.first { $0.id.uuidString == preferred })
+        } else {
+            updateServer(profiles.first)
+        }
     }
 
     private func serverSelectionKey(_ project: String) -> String {
@@ -884,7 +852,7 @@ struct WorkbenchView: View {
                 if dockTab == .problems && visible {
                     AnalysisPanel(analysis: model.analysis, embedded: true, buildLocations: buildLocations,
                                   openBuildLocation: openBuildLocation, showEditor: revealEditor,
-                                  setupAnalysis: { servers = true })
+                                  setupAnalysis: openRustSetup, reconnectServer: selectedServer)
                 }
                 remotePanels(project, visible: visible)
             }
@@ -932,6 +900,15 @@ struct WorkbenchView: View {
                 TerminalDockControls(terminals: terminals, servers: configuredServers) { servers = true }
                     .frame(maxWidth: 260)
             }
+            Menu {
+                serverChoices
+                Button("Manage Servers…") { servers = true }
+            } label: {
+                Image(systemName: "server.rack")
+                    .frame(width: 44, height: 44).contentShape(Rectangle()).foregroundStyle(palette.secondary)
+            }
+            .accessibilityLabel("Servers")
+            .help("Select or manage servers")
             chromeIcon("Hide Panel", "xmark", action: hideDock)
         }.background(palette.terminal)
     }
@@ -963,7 +940,7 @@ struct WorkbenchView: View {
             let id = remotePanelID
             ZStack {
                 SyncPanel(workspace: model, project: project, server: server, secret: .constant(""),
-                          builds: true, embedded: true, requestedAction: $buildAction,
+                          builds: true, embedded: true,
                           onSyncStatus: { state in
                     guard model.project == project, remotePanelID == id else { return }
                     syncStatus = state
@@ -983,7 +960,10 @@ struct WorkbenchView: View {
         } else if visible && (dockTab == .build || dockTab == .sync) {
             VStack(spacing: 4) {
                 Text("Choose an SSH server for this workspace.").foregroundStyle(palette.secondary)
-                Button("Manage Servers…") { servers = true }.frame(minHeight: 44)
+                Menu("Choose Server…") {
+                    serverChoices
+                    Button("Manage Servers…") { servers = true }
+                }.frame(minHeight: 44)
             }.font(.subheadline)
         }
     }
@@ -1600,6 +1580,7 @@ struct WorkbenchView: View {
         case .save: model.run { try await model.save() }
         case .toggleZen: zenMode.toggle()
         case .find, .goToLine, .projectSearch: beginSearch(command.title)
+        case .comment: focusedCommand(command.title, for: focusedEditor)
         default: editorCommand(command.title)
         }
     }
@@ -1776,6 +1757,48 @@ struct WorkbenchView: View {
             } catch { searchError = error.localizedDescription }
         }
     }
+    private func openRustSetup() {
+        dismissKeyboard()
+        rustSetup = true
+    }
+
+    private var rustSetupSheet: some View {
+        NavigationStack {
+            Group {
+                if let server = selectedServer {
+                    AnalysisSetup(server: server, secret: "", workspace: model, analysis: model.analysis,
+                                  configureServer: openServerConfigurationFromRust) {
+                        revealEditor()
+                        rustSetup = false
+                    }
+                    .id(server.id)
+                } else {
+                    List {
+                        Section("Choose a server for Rust analysis") {
+                            ForEach(configuredServers) { server in
+                                Button(server.label) { selectServer(server) }.disabled(server.shell == "PowerShell")
+                            }
+                            Button("Manage Servers…", action: openServerConfigurationFromRust)
+                        }
+                    }
+                    .workbenchList()
+                    .navigationTitle("Remote Rust analysis")
+                }
+            }
+            .toolbar { Button("Done") { rustSetup = false } }
+        }
+    }
+
+    private func openServerConfigurationFromRust() {
+        manageAfterRustSetup = true
+        rustSetup = false
+    }
+
+    private func focusedCommand(_ command: String, for path: [String]?) {
+        guard let path = path ?? model.file else { return }
+        NotificationCenter.default.post(name: SourceEditor.command, object: command, userInfo: ["path": path])
+    }
+
     private func pane(_ path: [String], primary: Bool) -> some View {
         let buffer = model.buffers[path]
         let completion = buffer?.large == true
@@ -1799,15 +1822,15 @@ struct WorkbenchView: View {
                              guard primary, model.file == path else { return }
                              let location = Cursor(path: path, line: line, column: column)
                              if cursor != location { cursor = location }
+                         }, path: path, onFocus: { focusedEditor = path },
+                         onActions: { actions in
+                             if editorActions[path] != actions { editorActions[path] = actions }
                          }).id(path)
             if primary && path.last?.hasSuffix(".rs") == true {
-                AnalysisBar(analysis: model.analysis, canStart: buffer?.large == false) {
+                AnalysisBar(analysis: model.analysis, canStart: buffer?.large == false, server: selectedServer) {
                     dismissKeyboard()
                     rustTools = true
-                } setup: {
-                    dismissKeyboard()
-                    servers = true
-                }
+                } setup: { openRustSetup() }
             }
             if !completion.1.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -1906,10 +1929,8 @@ struct WorkbenchView: View {
         .accessibilityLabel(file.dropFirst().joined(separator: "/"))
     }
 
-    private func fileOptions(_ file: [String], allowSplit: Bool) -> some View {
+    private func fileOptions(_ file: [String]) -> some View {
         Menu {
-            Button("Undo") { editorCommand("Undo") }
-            Button("Redo") { editorCommand("Redo") }
             Button("Find / Replace") { beginSearch("Find in File") }.keyboardShortcut("f")
             Button("Go to Line") { beginSearch("Go to Line") }.keyboardShortcut("l")
             Button("Add Cursor") { editorCommand("Add Cursor") }.disabled(model.buffers[file]?.large == true)
@@ -1918,7 +1939,6 @@ struct WorkbenchView: View {
                 Button("Format JSON") { editorCommand("Format JSON") }
             }
             Button("Matching Delimiter") { editorCommand("Matching Delimiter") }
-            Button("Toggle Comment") { editorCommand("Toggle Comment") }.keyboardShortcut("/")
             Button("Fold / Unfold") { editorCommand("Fold / Unfold") }.disabled(model.buffers[file]?.large == true)
             Button("Close Tab") { closeTab(file) }.keyboardShortcut("w")
             Button("Restore Earlier Version") {
@@ -1928,7 +1948,6 @@ struct WorkbenchView: View {
             if model.autosaveEnabled && model.anyDirty {
                 Button("Close Without Saving", role: .destructive) { closing = true }
             }
-            splitActions(available: allowSplit)
             if zenMode {
                 Button("Quick Open") { beginSearch("Quick Open") }.keyboardShortcut("p")
                 Button("Project Search") { beginSearch("Project Search") }.keyboardShortcut("f", modifiers: [.command, .shift])
@@ -1947,30 +1966,61 @@ struct WorkbenchView: View {
         chromeIcon("Exit Zen Mode", "arrow.down.right.and.arrow.up.left") { zenMode = false }
     }
 
-    private func editor(showSplit: Bool, canRequestSplit: Bool) -> some View {
+    private func editingControls(file: [String], active: [String], actions: SourceEditor.ActionState?,
+                                 width: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            if zenMode {
+                chromeIcon("Command Palette", "command") { beginSearch("Command Palette") }
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
+                splitAndPreviewMenu(width: width)
+            }
+            chromeIcon("Undo", "arrow.uturn.backward") { focusedCommand("Undo", for: active) }
+                .disabled(actions?.canUndo != true)
+            chromeIcon("Redo", "arrow.uturn.forward") { focusedCommand("Redo", for: active) }
+                .disabled(actions?.canRedo != true)
+            chromeIcon("Toggle Comment", "text.line.first.and.arrowtriangle.forward") {
+                focusedCommand("Toggle Comment", for: active)
+            }
+            .disabled(actions?.canComment == false)
+            .keyboardShortcut("/")
+            Button { model.run { try await model.save() } } label: {
+                Text("Save").font(.subheadline).frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(palette.accent)
+            .keyboardShortcut("s")
+            if !zenMode, let filename = file.last, PreviewKind(filename: filename) != nil {
+                chromeIcon("Open Preview", "eye") { openPreview(file) }
+            }
+            fileOptions(file)
+        }.fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func editor(showSplit: Bool, width: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if !zenMode && !model.tabs.isEmpty { tabs; divider }
             if let file = model.file {
-                HStack(spacing: 0) {
-                    if zenMode { exitZen }
-                    breadcrumb(file)
-                    Spacer(minLength: 4)
-                    if zenMode {
-                        chromeIcon("Command Palette", "command") { beginSearch("Command Palette") }
-                            .keyboardShortcut("p", modifiers: [.command, .shift])
+                let active = showSplit && focusedEditor == model.secondary ? (model.secondary ?? file) : file
+                let actions = editorActions[active]
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 0) {
+                        if zenMode { exitZen }
+                        breadcrumb(active)
+                        Spacer(minLength: 4)
+                        editingControls(file: file, active: active, actions: actions, width: width)
+                    }.padding(.leading, 12)
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(spacing: 4) {
+                            if zenMode { exitZen }
+                            breadcrumb(active)
+                            Spacer(minLength: 0)
+                        }.padding(.leading, 12)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            editingControls(file: file, active: active, actions: actions, width: width)
+                        }
                     }
-                    if !zenMode, let filename = file.last, PreviewKind(filename: filename) != nil {
-                        chromeIcon("Open Preview", "eye") { openPreview(file) }
-                    }
-                    Button { model.run { try await model.save() } } label: {
-                        Text("Save").font(.subheadline).frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(palette.accent)
-                    .keyboardShortcut("s")
-                    fileOptions(file, allowSplit: canRequestSplit)
-                }.padding(.leading, 12)
+                }
                 divider
                 HStack(spacing: 0) {
                     pane(file, primary: true).frame(maxWidth: .infinity)

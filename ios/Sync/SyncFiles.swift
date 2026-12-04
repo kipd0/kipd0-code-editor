@@ -59,9 +59,6 @@ final class SyncFiles {
 
     init(root: URL, client: OpaquePointer, profileRoot: String, folder: String,
          checkCancellation: @escaping () throws -> Void) throws {
-        guard SyncPolicy.validName(folder), !folder.hasPrefix("."), !profileRoot.contains("\0") else {
-            throw SyncFailure("Choose a single, visible remote workspace folder name.")
-        }
         self.root = root
         self.checkCancellation = checkCancellation
         fd = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
@@ -69,19 +66,43 @@ final class SyncFiles {
         guard fd >= 0 else { throw SyncFailure("Local project directory unavailable.") }
         guard fstat(fd, &info) == 0 else { close(fd); throw SyncFailure("Could not identify the local project.") }
         localID = "\(info.st_dev)/\(info.st_ino)"
+        do {
+            let resolved = try Self.openWorkspace(client: client, profileRoot: profileRoot, folder: folder)
+            remote = resolved.session
+            destination = resolved.path
+            hostKey = resolved.hostKey
+        } catch {
+            close(fd)
+            throw error
+        }
+    }
+
+    private static func openWorkspace(client: OpaquePointer, profileRoot: String, folder: String)
+        throws -> (session: OpaquePointer, path: String, hostKey: String) {
+        guard SyncPolicy.validName(folder), !folder.hasPrefix("."), !profileRoot.contains("\0") else {
+            throw SyncFailure("Choose a single, visible remote workspace folder name.")
+        }
         var session: OpaquePointer?
         var path = [CChar](repeating: 0, count: Int(WS_PATH_CAP))
         var pin = [UInt8](repeating: 0, count: 32)
-        do { try checkIO(ws_sync_open(client, profileRoot, folder, &session, &path, &pin), folder) }
-        catch { close(fd); throw error }
+        try checkIO(ws_sync_open(client, profileRoot, folder, &session, &path, &pin), folder)
         guard let session, let label = String(validatingUTF8: path) else {
             if let session { ws_sync_close(session) }
-            close(fd)
             throw SyncFailure("Remote workspace path is unavailable or is not UTF-8.")
         }
-        remote = session
-        destination = label
-        hostKey = hex(pin)
+        return (session, label, hex(pin))
+    }
+
+    static func resolveExistingWorkspace(client: OpaquePointer, profileRoot: String, folder: String)
+        throws -> (path: String, hostKey: String) {
+        let resolved = try openWorkspace(client: client, profileRoot: profileRoot, folder: folder)
+        defer { ws_sync_close(resolved.session) }
+        var kind: Int32 = 0
+        try checkIO(ws_sync_kind(resolved.session, "", &kind), folder)
+        guard kind == SyncKind.directory.rawValue else {
+            throw SyncFailure("The configured remote workspace folder is missing or is not a directory. Check Batch Sync settings.")
+        }
+        return (resolved.path, resolved.hostKey)
     }
 
     deinit { ws_sync_close(remote); close(fd) }
