@@ -120,7 +120,7 @@ const char *ws_command_wake(WSClient *c, const char *command, int pty, int *stat
     if(!ch) return "Server refused a session.";
     const char *err = "Remote channel failed or disconnected.";
     if(pty && libssh2_channel_request_pty(ch, "xterm-256color")) goto done;
-    if(pty ? libssh2_channel_shell(ch) : libssh2_channel_exec(ch, command)) goto done;
+    if(pty == WS_PTY_SHELL ? libssh2_channel_shell(ch) : libssh2_channel_exec(ch, command)) goto done;
     if(!pty && libssh2_channel_send_eof(ch)) goto done;
     libssh2_session_set_blocking(c->session, 0);
     uint8_t incoming[16384], outgoing[4096];
