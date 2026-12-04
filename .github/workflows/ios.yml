@@ -49,6 +49,10 @@ jobs:
         run: |
           xcrun swiftc Workbench/FileSystem/ProjectDisk.swift StorageTests.swift -o "$RUNNER_TEMP/storage-tests"
           "$RUNNER_TEMP/storage-tests"
+      - name: Test preview resource isolation
+        run: |
+          xcrun swiftc Preview/PreviewResource.swift PreviewTests/Resources.swift -o "$RUNNER_TEMP/preview-tests"
+          "$RUNNER_TEMP/preview-tests"
       - name: Prepare pinned SSH transport
         run: scripts/prepare-ssh.sh iphoneos iphonesimulator
       - name: Test on iPad

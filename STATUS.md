@@ -13,7 +13,8 @@
 - [x] Build 06 — remote build implementation and local OpenSSH integration tests.
 - [x] Build 06 — owner-approved working checkpoint; all 16 essential physical iPad checks reported PASS; independent IPA and deterministic SSH/sync/build, Git and storage CI checks passed.
 - [ ] Build 06 — full macOS CI acceptance pending; prior simulator autosave-switch timeout remains unresolved (see handoff).
-- [ ] Builds 07–10 deferred
+- [ ] Build 07 — Preview implementation in progress.
+- [ ] Builds 08–10 deferred
 
 ## Implemented
 
@@ -334,3 +335,12 @@ The owner reported **16/16 essential physical iPad checks PASS**, zero failed, a
 **CI independently inspected:** latest full run [47271779235](https://github.com/kipd0/kipd0-code-editor/actions/runs/47271779235) at `8bd0ae2` was still in progress at verification. The Linux OpenSSH job passed; the macOS job had passed pinned libgit2 preparation, disposable Git integration and storage tests, with SSH preparation and simulator testing not yet complete. The independent device archive and artifact upload succeeded. The preceding full run [47259845573](https://github.com/kipd0/kipd0-code-editor/actions/runs/47259845573) passed OpenSSH and deterministic Git/storage checks; the simulator `PersistenceTests.testEditSaveAndRestore` failed at line 77 on the same autosave-switch wait as Build 05, while the other simulator test passed. This is an unresolved UI failure, not proven automation-only. Keep full CI enabled and investigate before release; actual data loss, save/recovery regressions, or security failures remain blockers. Do not mark full CI passed until verified.
 
 The latest commit also implements owner-requested scoped Reset Sync History in Batch Sync and Remote Builds; its Linux integration coverage passed in the latest OpenSSH job, including stale case-only baseline reset and refusal while recovery is pending. This specific UI action was not among the 16 reported physical tests. Remaining device coverage includes the extended RemoteBuilds.md cases (artifact hash and rejection cases, dirty/stale/recovery gates, concurrent operations, nested paths, additional profile/server switching, full regression checks) and cross-platform/physical iPhone execution. No full release acceptance is claimed. The owner authorizes checkpoint advancement under the previously documented device-first policy. Build 07 is Preview (offline HTML/CSS/JS, console, isolated preview, split/fullscreen and feasible secondary formats); do not proceed beyond that scope. Preserve existing behavior and mandatory tests. Retain all milestone branches.
+
+
+## Build 07 · Preview
+
+### Project resource checkpoint
+
+Branch `milestone-7-preview` started at `b29d6ac6ea35b095cfd8c85fd154e6f455618f20`. At inspection, the latest Build 06 independent IPA had succeeded and the preceding full CI had failed at the documented simulator persistence test. The latest Build 06 Linux SSH/sync/build job had passed and its macOS job and main merge CI were still in progress. [Build 06 IPA](https://github.com/kipd0/kipd0-code-editor/actions/runs/47271779193) · [Prior CI](https://github.com/kipd0/kipd0-code-editor/actions/runs/47259845573) · [Merge CI](https://github.com/kipd0/kipd0-code-editor/actions/runs/47272824750)
+
+Implemented the read-only preview URL resolver, allowed web asset formats, size limits, project-relative descriptor reads and offline document policy. Linux Swift 6.1.2 passed `swiftc ios/Preview/PreviewResource.swift ios/PreviewTests/Resources.swift -o /tmp/kipd0-preview-tests && /tmp/kipd0-preview-tests`. The suite covers URL encoding, denied paths and origins, symlinks, hard links, directories, size and HTML encoding. Full CI gains this same test without changing the existing suites. This checkpoint has no app entry point. WebKit integration, console, layouts, native formats and the physical iPad checklist follow.
