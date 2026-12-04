@@ -620,3 +620,11 @@ These are owner-reported targeted tests, not independent hardware observations. 
 ### Build 11 — UI redesign handoff (owner-requested)
 
 Preserve Build 10 as the functional baseline. Prepare a separate `milestone-11-ui-redesign` branch from the accepted checkpoint. No UI implementation is authorized by this status update alone; agree on mockups/design direction with the owner first. The new stage is presentation, interaction and navigation redesign, not replacement of existing editor/Git/SSH/sync/build/LSP/preview backends or a new feature milestone. Preserve every working capability, existing projects, metadata, Keychain and host trust, local-first semantics, explicit remote consent, conflict/recovery protections, deployment target and existing tests. Prioritize an adaptive, touch-first iPad IDE, with compact iPhone support, accessible controls, consistent light/dark styling, clear navigation and fewer taps for common tasks. Validate each incremental change and maintain a usable IPA. Keep AGENTS.md safety, testing and checkpoint requirements; the owner-approved additional UI stage precedes final acceptance rather than changing or waiving the existing release gate. No automatic release, main merge of the redesign, or claim of full acceptance before the owner tests the final application.
+
+### Build 11 — approved design specification (2026-12-04)
+
+Owner approved the previously illustrated Graphite main editor and requested documentation and a Codex implementation prompt. `milestone-11-ui-redesign` starts at `85e6da89fd3fe29a06eb9034f6c3d98e94b1b78c`, which records accepted Build 10 targeted tests. [Design specification](docs/UIRedesign.md) and [reconstructed visual reference](docs/media/workbench-graphite.svg) define the workbench, responsive layout, real tool integration, themes, remaining screens, checkpoints and acceptance. The owner-approved UI stage is now ready for implementation by the assigned agent; this documentation-only checkpoint does not change app code or claim new test results. Full-project physical regression remains pending until after the redesign. Use AGENTS.md checkpoint/CI handoff policy; no release or main merge authorized.
+
+- [ ] 11.1 Graphite workbench and theme system
+- [ ] 11.2 Integrated development panels and navigation
+- [ ] 11.3 Library/settings, adaptive polish and final regression candidate
