@@ -39,22 +39,34 @@ struct GitFailure: LocalizedError {
 
 @main struct Integration {
     @MainActor static func main() async throws {
+        let analysis = RustAnalysis()
+        do {
+            try await exercise(analysis)
+        } catch {
+            await analysis.stopAndWait()
+            throw error
+        }
+        await analysis.stopAndWait()
+        print("PASS rust-analyzer integration and joined SSH worker shutdown")
+    }
+
+    @MainActor private static func exercise(_ analysis: RustAnalysis) async throws {
         let args = CommandLine.arguments
         let server = Server(
             port: Int(args[1])!, user: args[2], trust: Item(bytes: Data(base64Encoded: args[3])!))
         let secret = try String(contentsOfFile: args[4], encoding: .utf8)
         let root = args[5]
         let workspace = Workspace()
-        let analysis = RustAnalysis()
         let path = workspace.file!
         let source = try String(contentsOfFile: root + "/src/main.rs", encoding: .utf8)
         workspace.buffers[path] = .init(text: source, selection: NSRange(location: 0, length: 0))
         let other = ["fixture", "src", "other.rs"]
         let otherSource = try String(contentsOfFile: root + "/src/other.rs", encoding: .utf8)
         workspace.buffers[other] = .init(text: otherSource, selection: NSRange(location: 0, length: 0))
-        analysis.start(
-            server, secret: secret, directory: root, workspace: workspace, includeOpenRustFiles: true)
-        defer { analysis.stop() }
+        func start() {
+            analysis.start(
+                server, secret: secret, directory: root, workspace: workspace, includeOpenRustFiles: true)
+        }
         func until(_ condition: () -> Bool) async throws {
             for _ in 0..<300 {
                 if condition() { return }
@@ -63,6 +75,12 @@ struct GitFailure: LocalizedError {
             }
             throw GitFailure("Timeout: " + analysis.message)
         }
+        start()
+        try await until { analysis.ready }
+        // Cancel an established channel and immediately supersede a queued restart.
+        analysis.stop()
+        start()
+        start()
         try await until { analysis.ready }
         func cursor(_ substring: String, _ advance: Int = 1) {
             let r = (workspace.text as NSString).range(of: substring, options: .backwards)

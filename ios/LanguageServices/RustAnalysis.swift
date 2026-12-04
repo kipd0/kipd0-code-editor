@@ -77,7 +77,8 @@ final class RustAnalysis: ObservableObject {
     private var generation = UUID()
     private var sequence = 1
     private var pending: (id: Int, method: String, version: Int, offset: Int)?
-    private var task: Task<Void, Never>?
+    // This task finishes only after SSHJob.perform has freed the channel, session and socket.
+    private var worker: Task<Void, Never>?
     private var debounce: Task<Void, Never>?
     private var timeout: Task<Void, Never>?
     private var wire: LSPWire?
@@ -85,10 +86,9 @@ final class RustAnalysis: ObservableObject {
 
     func stop(_ reason: String = "") {
         generation = UUID()
-        task?.cancel()
+        worker?.cancel()
         debounce?.cancel()
         timeout?.cancel()
-        task = nil
         wire = nil
         workspace = nil
         active = false
@@ -101,6 +101,12 @@ final class RustAnalysis: ObservableObject {
         suggestions = []
         message = reason
     }
+    // UI stop is synchronous. A caller that owns the process lifetime must also join the worker.
+    func stopAndWait() async {
+        stop()
+        await worker?.value
+    }
+
     func start(
         _ server: Server, secret: String, directory: String, workspace: Workspace,
         includeOpenRustFiles: Bool = false
@@ -154,7 +160,11 @@ final class RustAnalysis: ObservableObject {
                 ],
             ])
             armTimeout()
-            task = Task {
+            let previous = worker
+            worker = Task {
+                // Even an already-cancelled replacement must drain its predecessor.
+                await previous?.value
+                guard !Task.isCancelled else { return }
                 do {
                     try await SSHJob().run(server, secret: secret) { client in
                         try wire.run(client, root: root) { messages in
@@ -180,6 +190,7 @@ final class RustAnalysis: ObservableObject {
         timeout?.cancel()
         timeout = Task {
             do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
+            guard !Task.isCancelled else { return }
             stop("Analyzer timed out. Check the connection and restart analysis.")
         }
     }
@@ -194,6 +205,7 @@ final class RustAnalysis: ObservableObject {
         debounce?.cancel()
         debounce = Task {
             do { try await Task.sleep(nanoseconds: 250_000_000) } catch { return }
+            guard !Task.isCancelled else { return }
             do {
                 try update()
                 if suggest, changed == path, ready, let b = workspace?.buffers[path],
