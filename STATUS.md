@@ -22,8 +22,9 @@
 - [x] Build 09A — independent IPA succeeded and the owner passed the essential physical iPad/Termux checks after the filesystem correction. Full CI retained the simulator persistence failure.
 - [x] Build 09B — remote Rust language services and loopback SSH web preview implemented and exercised on Linux.
 - [x] Build 09B — independent IPA succeeded at caac8a2 and the owner reported 14/14 core checks passed on iPad with Termux.
-- [ ] Build 09B — full CI verification of the SSH shutdown fix pending. The simulator persistence failure remains open.
-- [ ] Build 10 deferred
+- [x] Build 09B — SSH shutdown correction passed Linux CI and all 5/5 owner-reported targeted iPad smoke checks on the corrected IPA.
+- [ ] Build 09 — full release acceptance pending: recurring simulator autosave-switch failure and extended device coverage tracked in Build 10.
+- [ ] Build 10 — release candidate implementation and acceptance pending.
 
 ## Implemented
 
@@ -518,3 +519,15 @@ RustAnalysis now retains the worker handle through cancellation. Stop immediatel
 The owner-reported 14/14 physical passes and successful independent IPA apply to caac8a2. Device execution of this fix and the new CI results are pending. The branch push triggers [full CI](https://github.com/kipd0/kipd0-code-editor/actions/workflows/ios.yml?query=branch%3Amilestone-9-advanced-remote) and the [independent IPA](https://github.com/kipd0/kipd0-code-editor/actions/workflows/ipa-only.yml?query=branch%3Amilestone-9-advanced-remote). The earlier simulator autosave-switch failure remains tracked separately.
 
 **Shutdown-fix CI verification (b5710ec, 2026-12-04).** [Independent IPA run 47315143762](https://github.com/kipd0/kipd0-code-editor/actions/runs/47315143762) completed successfully. [Full CI run 47315143777](https://github.com/kipd0/kipd0-code-editor/actions/runs/47315143777): [OpenSSH job 144980142050](https://github.com/kipd0/kipd0-code-editor/actions/runs/47315143777/job/144980142050) passed all steps, including real rust-analyzer integration, pinned SSH/sync, forwarding and corrected helper protocol/package checks. The previously observed LSP cleanup crash did not recur in this run. [Foundation job 144980142178](https://github.com/kipd0/kipd0-code-editor/actions/runs/47315143777/job/144980142178) passed Git, storage, GitHub transport and preview isolation, but the simulator again failed testEditSaveAndRestore at PersistenceTests.swift:77; testGitWorkingAndStagedDiff passed (1/2). Full CI remains failed solely on the known simulator test in this run. Keep it as a required Build 10 investigation, not a waived release gate. Physical 09B 14/14 applies to the preceding IPA; perform targeted device smoke checks on the shutdown-fix IPA (start analysis, stop/restart, background/foreground, query after restarting, ordinary build) before owner-approved merge. No main or new milestone branch changes made.
+
+### Milestone 09 working checkpoint acceptance — 2026-12-04
+
+Owner reported all 5/5 targeted smoke tests PASS on the shutdown-fix build: start remote Rust analysis; stop and immediately restart analysis; switch apps and return; restart analysis and verify hover or completion; perform a normal remote build. Earlier 09B core device matrix remains 14/14 on caac8a2, and 09A physical results remain as recorded above. These are owner-reported results, not an independent device run. No new device regression was reported. The corrected independent IPA and all OpenSSH/real rust-analyzer/helper checks passed at b5710ec; overall CI is still red solely on the recurring simulator autosave-switch test. Accept Milestone 09 as the working checkpoint for the planned release-candidate stage, not as final release approval. Extended hardware safety, platform and performance checks remain pending.
+
+### Build 10 handoff priorities
+
+1. Investigate and fix the recurring PersistenceTests.testEditSaveAndRestore failure (line 77), preserving autosave and recovery guarantees. Do not suppress or weaken the test; verify real behavior and required CI.
+2. Finish the missing local Git history viewer (Build 03/08 gap); audit remaining advanced Git/editor features against AGENTS.md and prioritize highest-value safe gaps. Maintain explicit confirmation for destructive changes.
+3. Polish Rust analysis lifecycle: remember approved Cargo directory per project/server, add quick editor controls, allow opt-in reconnection on foreground and maintain analysis across explicitly authorized Rust tabs where safe. Respect host pinning, explicit sharing and no automatic whole-project sync; retain serialized SSH worker shutdown and stale-reply protections. Improve touch cursor actions and actionable redacted launch diagnostics.
+4. Revisit deferred Build 04 external Files upload and SideStore discovery issues, distinguish confirmed bugs from unsupported platform behavior, and document or fix within release scope.
+5. Complete security/data-loss audit, performance measurements, accessibility, device adaptations, documentation and end-to-end regression matrix under AGENTS.md. Record actual results and limitations; do not claim untested targets. No new major scope or AI/agent integration in this milestone. Release only after required gates pass and owner approves. Work in small tested pushed checkpoints, avoid duplicate CI, and stop after final handoff without merging or publishing a release automatically.
