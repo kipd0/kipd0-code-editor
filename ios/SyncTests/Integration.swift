@@ -172,6 +172,10 @@ private struct Integration {
         try require(decoded?.contains(literal) == true && decoded?.contains("exit 23") == true)
         let windowsLocation = BuildLocation.parse("C:\\work\\tree\\Main.java:2: error", root: "/C:/work/tree", directory: "", parser: "Java")
         try require(windowsLocation == [BuildLocation(path: "Main.java", line: 2)])
+        let diagnostic = BuildLocation(path: "Main.java", line: 2)
+        try require(try diagnostic.selection(in: "🌱\r\nnext").location == 4)
+        try require(try diagnostic.selection(in: "line\n").location == 5)
+        try rejects("stale diagnostic after removal of newline") { _ = try diagnostic.selection(in: "line") }
         print("PASS streamed javac diagnostic, safe local Rust/Java line mapping and SFTP class file retrieval")
         print("PASS verified remote compile, exit status, cache retention and failed-sync build gate")
     }

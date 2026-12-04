@@ -5,6 +5,7 @@ on:
       - milestone-3-git
       - milestone-4-connections
       - milestone-5-sync
+      - milestone-6-remote-builds
     paths:
       - 'ios/**'
       - '.github/workflows/ipa-only.yml'

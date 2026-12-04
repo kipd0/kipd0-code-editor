@@ -90,6 +90,18 @@ struct BuildLocation: Hashable {
     let path: String
     let line: Int
 
+    func selection(in source: NSString) throws -> NSRange {
+        var offset = 0
+        for _ in 1..<line {
+            guard offset < source.length else { throw SyncFailure("Diagnostic line exceeds file length.") }
+            var end = 0, contentsEnd = 0
+            source.getLineStart(nil, end: &end, contentsEnd: &contentsEnd, for: NSRange(location: offset, length: 0))
+            guard end > contentsEnd else { throw SyncFailure("Diagnostic line exceeds file length.") }
+            offset = end
+        }
+        return NSRange(location: offset, length: 0)
+    }
+
     static func parse(_ output: String, root: String, directory: String, parser: String) -> [Self] {
         guard parser != "Off" else { return [] }
         let pattern = parser == "Rust" ? #"^\s*-->\s+(.+?):([0-9]+):[0-9]+\s*$"# : #"^(.+?\.java):([0-9]+):"#
