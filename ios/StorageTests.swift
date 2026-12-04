@@ -10,6 +10,37 @@ struct StorageTests {
         throw Failed(message: "Operation unexpectedly succeeded")
     }
 
+    // Seed registrations rather than needing a document-picker security scope in a CLI test.
+    static func testForgetExternal(disk: ProjectDisk, temporary: URL) async throws {
+        let defaults = UserDefaults.standard
+        let bookmarkKey = "externalBookmarks", nameKey = "externalNames"
+        let previousBookmarks = defaults.object(forKey: bookmarkKey)
+        let previousNames = defaults.object(forKey: nameKey)
+        defer {
+            defaults.set(previousBookmarks, forKey: bookmarkKey)
+            defaults.set(previousNames, forKey: nameKey)
+        }
+        let folder = temporary.appendingPathComponent("External")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("keep.txt")
+        let content = Data("keep me".utf8)
+        try content.write(to: file)
+        let id = ".external-" + UUID().uuidString
+        let other = ".external-" + UUID().uuidString
+        let bookmark = try folder.bookmarkData(options: [.minimalBookmark], includingResourceValuesForKeys: nil, relativeTo: nil)
+        defaults.set([id: bookmark, other: Data([1])], forKey: bookmarkKey)
+        defaults.set([id: "External", other: "Other"], forKey: nameKey)
+        try await expectFailure { try await disk.forgetExternal("Local") }
+        try await disk.forgetExternal(id)
+        let names = await disk.externalNames()
+        let remaining = defaults.dictionary(forKey: bookmarkKey) as? [String: Data]
+        guard names[id] == nil, names[other] == "Other", remaining?[id] == nil,
+              remaining?[other] == Data([1]), try Data(contentsOf: file) == content else {
+            throw Failed(message: "Forgetting external registration affected files or unrelated registrations")
+        }
+        try await expectFailure { try await disk.forgetExternal(id) }
+    }
+
     static func main() async throws {
         let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: temporary) }
@@ -68,6 +99,7 @@ struct StorageTests {
         guard try await disk.read(project + ["Code", "main.swift"]) == content else { throw Failed(message: "Rename") }
         try await disk.delete(project)
         guard try await disk.entries([]).isEmpty else { throw Failed(message: "Delete") }
+        try await testForgetExternal(disk: disk, temporary: temporary)
         print("Storage checks passed")
     }
 }

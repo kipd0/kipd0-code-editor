@@ -95,6 +95,18 @@ actor ProjectDisk {
         UserDefaults.standard.dictionary(forKey: "externalNames") as? [String: String] ?? [:]
     }
 
+    // Forget only the app's registration, never resolve or delete the folder.
+    func forgetExternal(_ id: String) throws {
+        guard id.hasPrefix(".external-"), bookmarks[id] != nil || externalNames()[id] != nil else { throw DiskError.name }
+        if mounted?.id == id { unmount() }
+        var saved = bookmarks
+        saved.removeValue(forKey: id)
+        bookmarks = saved
+        var names = externalNames()
+        names.removeValue(forKey: id)
+        UserDefaults.standard.set(names, forKey: "externalNames")
+    }
+
     func unmount() {
         mounted?.url.stopAccessingSecurityScopedResource()
         mounted = nil

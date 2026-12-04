@@ -344,6 +344,18 @@ final class Workspace: ObservableObject {
         UserDefaults.standard.set(recent, forKey: "recent")
     }
 
+    func removeExternal(_ id: String) async throws {
+        // The library is available only after the open workspace has been closed.
+        guard project == nil else { throw DiskError.newerEdits }
+        try await disk.forgetExternal(id)
+        externalNames = await disk.externalNames()
+        recent.removeAll { $0 == id }
+        UserDefaults.standard.set(recent, forKey: "recent")
+        if UserDefaults.standard.string(forKey: "workspace") == id {
+            UserDefaults.standard.removeObject(forKey: "workspace")
+        }
+    }
+
     func open(_ name: String) async throws {
         try await disk.mount(name)
         let entries = try await disk.entries([name])

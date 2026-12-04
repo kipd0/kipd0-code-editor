@@ -1223,14 +1223,17 @@ struct WorkbenchView: View {
             .listRowBackground(palette.editor)
             if !model.recent.isEmpty {
                 Section {
-                    ForEach(model.recent, id: \.self) { projectButton($0).workbenchRow() }
+                    ForEach(model.recent, id: \.self) { project in
+                        if model.externalNames[project] != nil { externalProjectRow(project).workbenchRow() }
+                        else { projectButton(project).workbenchRow() }
+                    }
                 } header: {
                     librarySection("Recent projects")
                 }
             }
             if !model.externalNames.isEmpty {
                 Section {
-                    ForEach(model.externalNames.keys.sorted(), id: \.self) { projectButton($0).workbenchRow() }
+                    ForEach(model.externalNames.keys.sorted(), id: \.self) { externalProjectRow($0).workbenchRow() }
                 } header: {
                     librarySection("External folders")
                 }
@@ -1353,6 +1356,27 @@ struct WorkbenchView: View {
         .buttonStyle(.borderless)
         .accessibilityLabel(externalName ?? project)
         .accessibilityHint(externalName == nil ? "Opens project" : "Opens external folder")
+    }
+
+    private func externalProjectRow(_ project: String) -> some View {
+        HStack(spacing: 4) {
+            projectButton(project, showsChevron: false)
+            Menu {
+                Button("Remove from Projects") {
+                    model.run { try await model.removeExternal(project) }
+                }
+                Text("The folder and its files will stay on your device.")
+            } label: {
+                Image(systemName: "ellipsis")
+                    .foregroundStyle(palette.secondary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Manage \(model.externalNames[project] ?? project)")
+            .disabled(model.busy)
+        }
+        .accessibilityElement(children: .contain)
     }
 
     private func management(_ entry: Entry) -> some View {
