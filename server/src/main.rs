@@ -3,9 +3,10 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::os::fd::OwnedFd;
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::{
     env,
+    ffi::CString,
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     os::unix::{
@@ -75,23 +76,33 @@ fn valid(path: &str) -> bool {
 }
 
 // Walk from an anchored descriptor without following symlinks, including in the root.
+// Directory traversal needs search permission, not permission to list the directory.
+// O_PATH + openat also avoids reopening the descriptor through /proc/self/fd.
 fn open_file(root: &str, path: &str) -> Result<File> {
     if !valid(path) || !root.starts_with('/') || !valid(&root[1..]) {
         return Err("invalid path".into());
     }
-    let mut fd = File::open("/")?;
+    let directory_flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let raw = unsafe { libc::open(b"/\0".as_ptr().cast(), directory_flags) };
+    if raw < 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    // Each successful open transfers ownership of a fresh descriptor to File.
+    let mut fd = unsafe { File::from_raw_fd(raw) };
     let full = format!("{}/{}", &root[1..], path);
     let mut parts = full.split('/').peekable();
     while let Some(part) = parts.next() {
-        let directory = if parts.peek().is_some() {
-            libc::O_DIRECTORY
+        let name = CString::new(part)?;
+        let flags = if parts.peek().is_some() {
+            directory_flags
         } else {
-            0
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC
         };
-        fd = OpenOptions::new()
-            .read(true)
-            .custom_flags(directory | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(format!("/proc/self/fd/{}/{}", fd.as_raw_fd(), part))?;
+        let raw = unsafe { libc::openat(fd.as_raw_fd(), name.as_ptr(), flags) };
+        if raw < 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        fd = unsafe { File::from_raw_fd(raw) };
     }
     let m = fd.metadata()?;
     if !m.is_file() || m.nlink() != 1 || m.len() > FILE_LIMIT {
