@@ -63,12 +63,6 @@ struct StorageTests {
         try await expectFailure { try await disk.create(project + ["alias", "escape"], folder: false) }
         try Data([0xff, 0]).write(to: projectURL.appendingPathComponent("binary"))
         try await expectFailure { _ = try await disk.read(project + ["binary"]) }
-        guard try await disk.fileCommand("cat Sources/main.swift", project: project[0]) == content,
-              try await disk.fileCommand("ls Sources", project: project[0]) == "main.swift"
-        else { throw Failed(message: "Local file commands") }
-        for command in ["rm Sources/main.swift", "cat ../outside", "ls /", "cat alias/file", "cat binary", "cat SOURCES/../binary"] {
-            try await expectFailure { _ = try await disk.fileCommand(command, project: project[0]) }
-        }
         let recoveryPath = [UUID().uuidString, "draft.swift"]
         try await disk.checkpoint(.init(text: content, baseline: "original"), path: recoveryPath)
         let restored = try await disk.draft(recoveryPath)

@@ -179,7 +179,7 @@ struct WorkbenchView: View {
     @State private var importing = false
     @State private var gitSelection: GitSelection?
     @State private var github = false
-    @State private var console = LocalCommandSession()
+    @State private var console = AlpineSession()
     @AppStorage(WorkbenchLayout.dockRatioKey) private var dockRatio = Double(WorkbenchLayout.defaultDockRatio)
     @AppStorage(WorkbenchLayout.dockPlacementKey) private var dockPlacement = PanePlacement.bottom
     @AppStorage(WorkbenchLayout.sideDockRatioKey) private var sideDockRatio = Double(WorkbenchLayout.defaultSideDockRatio)
@@ -350,7 +350,8 @@ struct WorkbenchView: View {
         .onChange(of: model.project) { _ in
             terminalFullscreen = false
             closeToolbarSearch()
-            console = LocalCommandSession()
+            console.close()
+            console = AlpineSession()
             closePreview()
             navigator = .explorer
             gitInitialized = nil
@@ -752,7 +753,8 @@ struct WorkbenchView: View {
             dockHeader(wide: wide)
             divider
             if visible {
-                LocalConsoleContent(workspace: model, project: project, console: console)
+                AlpineConsole(workspace: model, project: project, session: console)
+                    .id(ObjectIdentifier(console))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -899,7 +901,7 @@ struct WorkbenchView: View {
         guard let project = model.project, model.externalNames[project] == nil else { return }
         do {
             try await Task.sleep(nanoseconds: 300_000_000)
-            let root = try await model.gitProjectURL(project)
+            let root = try await model.projectURL(project)
             try Task.checkCancellation()
             let snapshot = try await GitService.shared.snapshot(root)
             try Task.checkCancellation()

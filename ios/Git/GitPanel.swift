@@ -64,7 +64,7 @@ struct GitPanel: View {
                     connection
                     Button("Clone Repository") {
                         run(transfer: true) {
-                            let root = try await workspace.gitProjectURL(projectName)
+                            let root = try await workspace.projectURL(projectName)
                             try await git.clone(login, to: root)
                             try await workspace.refreshProjects()
                             dismiss()
@@ -150,7 +150,7 @@ struct GitPanel: View {
             Button {
                 run {
                     guard let project = selection.project else { return }
-                    let root = try await workspace.gitProjectURL(project)
+                    let root = try await workspace.projectURL(project)
                     let text = try await git.diff(root, path: path, staged: staged)
                     patch = PatchPreview(path: path, text: text)
                 }
@@ -204,7 +204,7 @@ struct GitPanel: View {
     }
 
     @MainActor private func refresh(_ project: String) async throws {
-        let root = try await workspace.gitProjectURL(project)
+        let root = try await workspace.projectURL(project)
         let current = try await git.snapshot(root)
         if snapshot == nil || snapshot?.origin != current.origin { login.url = current.origin }
         snapshot = current
@@ -215,7 +215,7 @@ struct GitPanel: View {
         let transfer: Bool
         if case .transfer = change { transfer = true } else { transfer = false }
         run(transfer: transfer) {
-            let root = try await workspace.gitProjectURL(project)
+            let root = try await workspace.projectURL(project)
             try await git.apply(change, at: root)
             if case .commit = change { message = "" }
             try await refresh(project)
@@ -327,7 +327,7 @@ private struct GitHistoryView: View {
     @MainActor private func read(_ current: Request) async {
         guard loading, request == current else { return }
         do {
-            let root = try await workspace.gitProjectURL(project)
+            let root = try await workspace.projectURL(project)
             let page = try await GitService.shared.history(root, target: current.target, tip: current.tip, offset: current.offset)
             guard !Task.isCancelled, request == current else { return }
             commits.append(contentsOf: page.commits)

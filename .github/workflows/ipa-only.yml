@@ -19,13 +19,15 @@ permissions:
   contents: read
 jobs:
   ipa:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 40
     defaults:
       run:
         working-directory: ios
     steps:
       - uses: actions/checkout@v4
+      - name: Install Alpine build tools
+        run: brew install meson ninja llvm lld
       - name: Prepare pinned libgit2 for physical devices
         run: scripts/prepare-git.sh iphoneos
       - name: Archive unsigned device app

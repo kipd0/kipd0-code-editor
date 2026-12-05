@@ -224,7 +224,7 @@ struct GitHubDashboard: View {
             guard connection.api.display(name) == name else {
                 throw GitHubError(message: "Remove the access token from the project name.")
             }
-            let destination = try await workspace.gitProjectURL(name)
+            let destination = try await workspace.projectURL(name)
             let login = GitLogin(url: url.absoluteString, user: connection.user.login, password: connection.token)
             try await GitService.shared.clone(login, to: destination)
             try await workspace.refreshProjects()

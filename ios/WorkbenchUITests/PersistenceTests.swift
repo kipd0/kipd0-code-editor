@@ -16,7 +16,7 @@ final class PersistenceTests: XCTestCase {
         field.typeText("Terminal-" + UUID().uuidString.prefix(8))
         app.alerts.buttons["Apply"].tap()
         XCTAssertTrue(projects.waitForExistence(timeout: 15))
-        let terminal = app.textFields["terminal.local.input"].firstMatch
+        let terminal = app.webViews["terminal.alpine"].firstMatch
         if !terminal.isHittable {
             let development = app.buttons["Development Tools"].firstMatch
             XCTAssertTrue(development.waitForExistence(timeout: 10))
@@ -30,9 +30,11 @@ final class PersistenceTests: XCTestCase {
         XCTAssertTrue(exit.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertFalse(projects.exists)
         XCTAssertTrue(terminal.isHittable)
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Shell ready"), object: terminal)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 45), .completed)
         terminal.tap()
-        terminal.typeText("help\n")
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "pwd")).firstMatch.waitForExistence(timeout: 5))
+        terminal.typeText("test -f /etc/alpine-release && mkdir sample && cd sample && touch proof && cd .. && ls sample | tr a-z A-Z\n")
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "PROOF")).firstMatch.waitForExistence(timeout: 30))
         exit.tap()
         XCTAssertTrue(projects.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(expand.waitForExistence(timeout: 10), app.debugDescription)

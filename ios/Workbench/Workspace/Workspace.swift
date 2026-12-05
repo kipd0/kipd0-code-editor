@@ -232,6 +232,17 @@ final class Workspace: ObservableObject {
         edit(path, text: try await disk.version(url, path: path))
     }
 
+    func refreshAfterShell(_ name: String) async {
+        for path in Array(tree.keys) where path.first == name {
+            let entries = try? await disk.entries(path)
+            guard project == name else { return }
+            if tree[path] != nil { tree[path] = entries }
+        }
+        guard project == name else { return }
+        try? await refreshOpenFiles()
+        workingTreeChanges.send(())
+    }
+
     func refreshOpenFiles() async throws {
         for path in tabs {
             guard let current = buffers[path], !current.dirty else { continue }
@@ -292,26 +303,7 @@ final class Workspace: ObservableObject {
             .mapValues(\.text)
     }
 
-    func localCommand(_ command: String, project name: String) async throws -> String {
-        guard project == name else { throw GitFailure("Project closed.") }
-        switch command {
-        case "help": return "pwd · ls [folder] · cat <file> · git status · clear\nPaths are relative to the project. Spaces in names are literal."
-        case "pwd": return "/" + (externalNames[name] ?? name)
-        case "git status":
-            guard externalNames[name] == nil else { throw GitFailure("Git requires a local project.") }
-            let snapshot = try await GitService.shared.snapshot(try await gitProjectURL(name))
-            guard snapshot.initialized else { return "No Git repository." }
-            if snapshot.changes.isEmpty { return "Clean working tree." }
-            return snapshot.changes.map { entry in
-                let flags = [(1, "staged"), (2, "working"), (4, "conflict")]
-                return flags.filter { Int(entry.flags) & $0.0 != 0 }.map { $0.1 }.joined(separator: "+") + "  " + entry.path
-            }.joined(separator: "\n")
-        default:
-            return try await disk.fileCommand(command, project: name)
-        }
-    }
-
-    func gitProjectURL(_ name: String) async throws -> URL { try await disk.localProjectURL(name) }
+    func projectURL(_ name: String) async throws -> URL { try await disk.localProjectURL(name) }
 
     func refreshProjects() async throws {
         projects = try await disk.entries([])

@@ -33,10 +33,11 @@
         D70000000000000000000004 = { isa = PBXBuildFile; fileRef = D70000000000000000000003; };
         D70000000000000000000001 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Preview/PreviewResource.swift"; sourceTree = SOURCE_ROOT; };
         D70000000000000000000002 = { isa = PBXBuildFile; fileRef = D70000000000000000000001; };
-        8819968F1D29626929755739 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Connections/LocalConsole.swift"; sourceTree = SOURCE_ROOT; };
+        8819968F1D29626929755739 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Alpine/AlpineConsole.swift"; sourceTree = SOURCE_ROOT; };
         B4CAD47461F808C0A8228660 = { isa = PBXBuildFile; fileRef = 8819968F1D29626929755739; };
         000000000000000000000120 = { isa = PBXFileReference; lastKnownFileType = text; path = "Git/libgit2-COPYING.txt"; sourceTree = SOURCE_ROOT; };
         000000000000000000000121 = { isa = PBXBuildFile; fileRef = 000000000000000000000120; };
+        A19000000000000000000001 = { isa = PBXShellScriptBuildPhase; alwaysOutOfDate = 1; outputPaths = ("$(DERIVED_FILE_DIR)/Alpine-$(PLATFORM_NAME)/libAcodeAlpine.a", ); buildActionMask = 2147483647; files = (); name = "Build Alpine terminal"; runOnlyForDeploymentPostprocessing = 0; shellPath = /bin/bash; shellScript = "\"$SRCROOT/Alpine/build.sh\""; };
         000000000000000000000122 = { isa = PBXResourcesBuildPhase; files = (000000000000000000000121, D70000000000000000000008, ); buildActionMask = 2147483647; runOnlyForDeploymentPostprocessing = 0; };
 		000000000000000000000102 = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "Git/WorkbenchGit.c"; sourceTree = SOURCE_ROOT; };
 		000000000000000000000112 = { isa = PBXBuildFile; fileRef = 000000000000000000000102; };
@@ -132,8 +133,10 @@
 				INFOPLIST_FILE = "Info.plist";
                 SWIFT_OBJC_BRIDGING_HEADER = "Workbench-Bridging-Header.h";
                 HEADER_SEARCH_PATHS = "$(SRCROOT)/.git-build/$(PLATFORM_NAME)/include";
-                LIBRARY_SEARCH_PATHS = "$(SRCROOT)/.git-build/$(PLATFORM_NAME)/lib";
-                OTHER_LDFLAGS = ("-Wl,-dead_strip_dylibs", "-lgit2", "-lz", "-framework", "Security", "-framework", "CoreFoundation", );
+                ARCHS = arm64;
+                ENABLE_USER_SCRIPT_SANDBOXING = NO;
+                LIBRARY_SEARCH_PATHS = ("$(SRCROOT)/.git-build/$(PLATFORM_NAME)/lib", "$(DERIVED_FILE_DIR)/Alpine-$(PLATFORM_NAME)");
+                OTHER_LDFLAGS = ("-Wl,-dead_strip_dylibs", "-lgit2", "-lAcodeAlpine", "-lsqlite3", "-lbz2", "-llzma", "-liconv", "-lxml2", "-lz", "-framework", "Security", "-framework", "CoreFoundation", );
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				ENABLE_TESTABILITY = "YES";
 			};
@@ -148,8 +151,10 @@
 				INFOPLIST_FILE = "Info.plist";
                 SWIFT_OBJC_BRIDGING_HEADER = "Workbench-Bridging-Header.h";
                 HEADER_SEARCH_PATHS = "$(SRCROOT)/.git-build/$(PLATFORM_NAME)/include";
-                LIBRARY_SEARCH_PATHS = "$(SRCROOT)/.git-build/$(PLATFORM_NAME)/lib";
-                OTHER_LDFLAGS = ("-Wl,-dead_strip_dylibs", "-lgit2", "-lz", "-framework", "Security", "-framework", "CoreFoundation", );
+                ARCHS = arm64;
+                ENABLE_USER_SCRIPT_SANDBOXING = NO;
+                LIBRARY_SEARCH_PATHS = ("$(SRCROOT)/.git-build/$(PLATFORM_NAME)/lib", "$(DERIVED_FILE_DIR)/Alpine-$(PLATFORM_NAME)");
+                OTHER_LDFLAGS = ("-Wl,-dead_strip_dylibs", "-lgit2", "-lAcodeAlpine", "-lsqlite3", "-lbz2", "-llzma", "-liconv", "-lxml2", "-lz", "-framework", "Security", "-framework", "CoreFoundation", );
 			};
 		};
 		000000000000000000000012 = {
@@ -161,7 +166,7 @@
 		000000000000000000000013 = {
 			isa = "PBXNativeTarget";
 			buildConfigurationList = "000000000000000000000012";
-			buildPhases = ("00000000000000000000000E", "000000000000000000000122", );
+			buildPhases = ("A19000000000000000000001", "00000000000000000000000E", "000000000000000000000122", );
 			buildRules = ();
 			dependencies = ();
 			name = "Workbench";
