@@ -261,7 +261,24 @@ struct WorkbenchView: View {
     @State private var importing = false
     @State private var gitSelection: GitSelection?
     @State private var github = false
-    @State private var console = AlpineSession()
+    private struct TerminalTab: Identifiable {
+        let id = UUID()
+        let number: Int
+        let session: AlpineSession
+    }
+    @State private var terminals = [TerminalTab(number: 1, session: AlpineSession())]
+    @State private var selectedTerminal: UUID?
+    @State private var nextTerminalNumber = 2
+    private var activeTerminalID: UUID? { selectedTerminal ?? terminals.first?.id }
+    private let terminalLimit = 8
+    private struct FileClipboard {
+        let path: [String]
+        let cut: Bool
+    }
+    @State private var fileClipboard: FileClipboard?
+    @State private var showTrash = false
+    @State private var trashDeletion: TrashEntry?
+    @State private var trashError: String?
     @AppStorage(WorkbenchLayout.dockRatioKey) private var dockRatio = Double(WorkbenchLayout.defaultDockRatio)
     @AppStorage(WorkbenchLayout.dockPlacementKey) private var dockPlacement = PanePlacement.bottom
     @AppStorage(WorkbenchLayout.sideDockRatioKey) private var sideDockRatio = Double(WorkbenchLayout.defaultSideDockRatio)
@@ -433,8 +450,12 @@ struct WorkbenchView: View {
         .onChange(of: model.project) { _ in
             terminalFullscreen = false
             closeToolbarSearch()
-            console.close()
-            console = AlpineSession()
+            for tab in terminals { tab.session.close() }
+            AlpineSession.stopProject()
+            terminals = [TerminalTab(number: 1, session: AlpineSession())]
+            selectedTerminal = nil
+            nextTerminalNumber = 2
+            fileClipboard = nil
             closePreview()
             navigator = .explorer
             gitInitialized = nil
@@ -477,6 +498,7 @@ struct WorkbenchView: View {
         .onChange(of: model.tabs) { tabs in editorActions = editorActions.filter { tabs.contains($0.key) } }
         .sheet(isPresented: $github) { GitHubDashboard(workspace: model) }
         .sheet(item: $gitSelection) { GitPanel(workspace: model, selection: $0) }
+        .sheet(isPresented: $showTrash) { trashPanel }
         .sheet(isPresented: $settings) {
             Preferences(workspace: model)
         }
@@ -507,8 +529,8 @@ struct WorkbenchView: View {
                 }
             }
         }
-        .alert("Delete permanently?", isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }), presenting: deletion) { entry in
-            Button("Delete", role: .destructive) {
+        .alert("Move to Trash?", isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }), presenting: deletion) { entry in
+            Button("Move to Trash", role: .destructive) {
                 leaving(model.tabs.filter { $0.starts(with: entry.path) }) {
                     try await model.change(entry.path, newName: nil)
                     if previewPath?.starts(with: entry.path) == true { closePreview() }
@@ -516,7 +538,7 @@ struct WorkbenchView: View {
                 }
             }
             Button("Cancel", role: .cancel) {}
-        } message: { Text($0.folder ? "Delete \($0.name) and all its contents?" : "Delete \($0.name)?") }
+        } message: { Text("Move \($0.name) to Trash? You can restore it later.") }
         .alert("Reload from disk?", isPresented: $discarding) {
             Button("Reload", role: .destructive) { if let file = model.file { model.run { try await model.reload(file) } } }
             Button("Cancel", role: .cancel) {}
@@ -831,14 +853,77 @@ struct WorkbenchView: View {
         dockVisibility = "hidden"
     }
 
+    private func selectTerminal(_ tab: TerminalTab) {
+        if let previous = terminals.first(where: { $0.id == activeTerminalID }), previous.id != tab.id {
+            previous.session.deactivate()
+        }
+        selectedTerminal = tab.id
+    }
+
+    private func addTerminal() {
+        guard terminals.count < terminalLimit else { return }
+        let tab = TerminalTab(number: nextTerminalNumber, session: AlpineSession())
+        nextTerminalNumber += 1
+        terminals.append(tab)
+        selectTerminal(tab)
+    }
+
+    private func closeTerminal(_ tab: TerminalTab) {
+        guard let index = terminals.firstIndex(where: { $0.id == tab.id }) else { return }
+        let wasActive = activeTerminalID == tab.id
+        tab.session.close()
+        terminals.remove(at: index)
+        if terminals.isEmpty { addTerminal() }
+        else if wasActive { selectedTerminal = terminals[min(index, terminals.count - 1)].id }
+    }
+
+    private var terminalTabs: some View {
+        HStack(spacing: 4) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(terminals) { tab in
+                        HStack(spacing: 0) {
+                            Button { selectTerminal(tab) } label: {
+                                Text("Terminal \(tab.number)")
+                                    .font(.caption.weight(.medium))
+                                    .padding(.horizontal, 9).frame(minHeight: 32)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(activeTerminalID == tab.id ? .isSelected : [])
+                            Button { closeTerminal(tab) } label: {
+                                Image(systemName: "xmark").font(.caption2)
+                                    .frame(width: 30, height: 32)
+                            }.buttonStyle(.plain)
+                                .accessibilityLabel("Close terminal \(tab.number)")
+                        }
+                        .background(activeTerminalID == tab.id ? palette.selection : .clear,
+                                    in: RoundedRectangle(cornerRadius: 5))
+                    }
+                }.padding(.horizontal, 6)
+            }
+            Button(action: addTerminal) {
+                Image(systemName: "plus").frame(width: 38, height: 36)
+            }.buttonStyle(.plain).disabled(terminals.count >= terminalLimit)
+                .accessibilityLabel("New terminal")
+        }.background(palette.terminal)
+    }
+
     private func developmentDock(_ project: String, visible: Bool, wide: Bool) -> some View {
         return VStack(spacing: 0) {
             dockHeader(wide: wide)
             divider
             if visible {
-                AlpineConsole(workspace: model, project: project, session: console)
-                    .id(ObjectIdentifier(console))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                terminalTabs
+                divider
+                ZStack {
+                    ForEach(terminals) { tab in
+                        AlpineConsole(workspace: model, project: project, session: tab.session)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .opacity(activeTerminalID == tab.id ? 1 : 0)
+                            .allowsHitTesting(activeTerminalID == tab.id)
+                            .accessibilityHidden(activeTerminalID != tab.id)
+                    }
+                }
             }
         }
         .background(palette.terminal)
@@ -1071,6 +1156,7 @@ struct WorkbenchView: View {
                     libraryAction("Open External Folder…", symbol: "folder") { importing = true }
                     libraryAction("Clone Git Repository…", symbol: "arrow.down.to.line") { gitSelection = GitSelection(project: nil) }
                     libraryAction("GitHub…", symbol: "network") { github = true }
+                    libraryAction("Trash", symbol: "trash") { showTrash = true }
                 }
             }
             .listRowInsets(EdgeInsets(top: 20, leading: 16, bottom: 16, trailing: 16))
@@ -1234,10 +1320,92 @@ struct WorkbenchView: View {
         .accessibilityElement(children: .contain)
     }
 
+    private func pasteFiles(into parent: [String]) {
+        guard let clipboard = fileClipboard, clipboard.path.first == parent.first else { return }
+        let affected = model.tabs.filter { $0.starts(with: clipboard.path) }
+        leaving(affected) {
+            if clipboard.cut {
+                try await model.moveEntry(clipboard.path, into: parent)
+                if previewPath?.starts(with: clipboard.path) == true { closePreview() }
+                if selection?.path.starts(with: clipboard.path) == true { selection = nil }
+                fileClipboard = nil
+            } else {
+                try await model.copyEntry(clipboard.path, into: parent)
+            }
+        }
+    }
+
     private func management(_ entry: Entry) -> some View {
         Group {
+            if entry.path.count > 1 {
+                Button { fileClipboard = FileClipboard(path: entry.path, cut: false) } label: {
+                    Label("Copy", systemImage: "doc.on.doc")
+                }
+                Button { fileClipboard = FileClipboard(path: entry.path, cut: true) } label: {
+                    Label("Cut", systemImage: "scissors")
+                }
+                if entry.folder, fileClipboard?.path.first == entry.path.first, fileClipboard != nil {
+                    Button { pasteFiles(into: entry.path) } label: {
+                        Label("Paste into Folder", systemImage: "doc.on.clipboard")
+                    }
+                }
+                Button {
+                    leaving(model.tabs.filter { $0.starts(with: entry.path) }) {
+                        try await model.copyEntry(entry.path, into: Array(entry.path.dropLast()), duplicate: true)
+                    }
+                } label: { Label("Duplicate", systemImage: "plus.square.on.square") }
+            }
             Button("Rename") { prompt(.rename(entry.path)) }
-            Button("Delete", role: .destructive) { deletion = entry }
+            Button("Move to Trash", role: .destructive) { deletion = entry }
+        }
+    }
+
+    private var trashPanel: some View {
+        NavigationStack {
+            List {
+                if model.trashItems.isEmpty {
+                    Text("Trash is empty.").foregroundStyle(.secondary)
+                }
+                ForEach(model.trashItems) { item in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label(item.name, systemImage: item.folder ? "folder" : "doc")
+                        Text(item.path.joined(separator: "/")).font(.caption).foregroundStyle(.secondary)
+                        Text(item.deletedAt, style: .date).font(.caption2).foregroundStyle(.secondary)
+                        HStack {
+                            Button("Restore") {
+                                model.run {
+                                    do { try await model.restoreTrash(item.id) }
+                                    catch { trashError = error.localizedDescription }
+                                }
+                            }
+                                .buttonStyle(.borderless)
+                                .disabled(model.busy || (item.path.first?.hasPrefix(".external-") == true && model.project != item.path.first))
+                            Spacer()
+                            Button("Delete Permanently", role: .destructive) { trashDeletion = item }
+                                .buttonStyle(.borderless).disabled(model.busy)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Trash")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showTrash = false } } }
+            .task {
+                do { try await model.refreshTrash() }
+                catch { trashError = error.localizedDescription }
+            }
+            .alert("Trash error", isPresented: Binding(get: { trashError != nil }, set: { if !$0 { trashError = nil } })) {
+                Button("OK") {}
+            } message: { Text(trashError ?? "") }
+            .alert("Delete permanently?", isPresented: Binding(get: { trashDeletion != nil },
+                    set: { if !$0 { trashDeletion = nil } }), presenting: trashDeletion) { item in
+                Button("Delete", role: .destructive) {
+                    model.run {
+                        do { try await model.permanentlyDeleteTrash(item.id) }
+                        catch { trashError = error.localizedDescription }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text("This cannot be undone: \($0.name)") }
         }
     }
 
@@ -1338,6 +1506,10 @@ struct WorkbenchView: View {
                     .accessibilityIdentifier("explorer.newFile")
                 Menu {
                     Button("New Folder") { prompt(.create(parent, true)) }
+                    if fileClipboard != nil {
+                        Button { pasteFiles(into: parent) } label: { Label("Paste", systemImage: "doc.on.clipboard") }
+                    }
+                    Button { showTrash = true } label: { Label("Trash", systemImage: "trash") }
                     if let selected { management(selected) }
                 } label: {
                     Image(systemName: "ellipsis").frame(width: 44, height: 44)

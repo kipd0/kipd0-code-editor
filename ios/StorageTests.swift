@@ -108,6 +108,34 @@ struct StorageTests {
         try FileManager.default.createSymbolicLink(at: incoming.appendingPathComponent("bad-link"), withDestinationURL: temporary)
         try await expectFailure { _ = try ProjectDisk.stageDrop(incoming) }
 
+        // Copy, duplicate, and recover a folder and its nested content.
+        let duplicate = try await disk.copyEntry(folder + ["text.txt"], into: folder, duplicate: true)
+        guard duplicate.last == "text copy.txt", try await disk.read(duplicate) == "dropped text" else {
+            throw Failed(message: "Duplicate file")
+        }
+        let copied = try await disk.copyEntry(folder + ["Incoming"], into: project)
+        guard try await disk.read(copied + ["Nested", "text.txt"]) == "dropped text" else {
+            throw Failed(message: "Copy folder")
+        }
+        try await disk.trash(copied)
+        guard let trashed = try await disk.trashEntries().first(where: { $0.path == copied }),
+              !FileManager.default.fileExists(atPath: projectURL.appendingPathComponent("Incoming").path) else {
+            throw Failed(message: "Trash move")
+        }
+        // Reopen storage to verify deletion is recoverable after app restart.
+        let trashReopened = ProjectDisk(documents: temporary, metadata: temporary.appendingPathComponent("Metadata"))
+        let restoredPath = try await trashReopened.restoreTrash(trashed.id)
+        guard restoredPath == copied,
+              try await trashReopened.read(copied + ["Nested", "text.txt"]) == "dropped text" else {
+            throw Failed(message: "Trash restore")
+        }
+        try await disk.trash(duplicate)
+        let duplicateTrash = try await disk.trashEntries().first { $0.path == duplicate }
+        guard let duplicateTrash else { throw Failed(message: "Trash entry missing") }
+        try await disk.create(duplicate, folder: false)
+        try await expectFailure { _ = try await disk.restoreTrash(duplicateTrash.id) }
+        try await disk.permanentlyDeleteTrash(duplicateTrash.id)
+
         try await disk.rename(folder, to: "Code")
         guard try await disk.read(project + ["Code", "main.swift"]) == content else { throw Failed(message: "Rename") }
         try await disk.delete(project)

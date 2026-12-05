@@ -43,11 +43,18 @@ private final class AlpineShell {
     let queue = DispatchQueue(label: "workbench.alpine", qos: .userInitiated)
     private var booted = false
     private var projectURL: URL?
-    private var id: UUID?
-    private var handle: OpaquePointer?
-    private var pid: Int32 = 0
-    private var input = Data()
-    private var onExit: (() -> Void)?
+    private final class Session {
+        let handle: OpaquePointer
+        let pid: Int32
+        let onExit: () -> Void
+        var input = Data()
+        init(handle: OpaquePointer, pid: Int32, onExit: @escaping () -> Void) {
+            self.handle = handle
+            self.pid = pid
+            self.onExit = onExit
+        }
+    }
+    private var sessions: [UUID: Session] = [:]
 
     private func check(_ code: Int32) throws {
         if code < 0 { throw GitFailure("Alpine returned error \(code).") }
@@ -73,10 +80,10 @@ private final class AlpineShell {
         try check(alpine_boot(root.appendingPathComponent("data").path, { pid, _ in
             let runtime = AlpineShell.shared
             runtime.queue.async {
-                if runtime.pid == pid {
-                    let notify = runtime.onExit
-                    runtime.closeTerminal()
-                    notify?()
+                if let owner = runtime.sessions.first(where: { $0.value.pid == pid })?.key,
+                   let session = runtime.sessions[owner] {
+                    runtime.closeTerminal(owner)
+                    session.onExit()
                 }
                 alpine_reap()
             }
@@ -84,29 +91,30 @@ private final class AlpineShell {
         booted = true
     }
 
-    private func closeTerminal() {
-        if let handle { alpine_terminal_close(handle) }
-        handle = nil
-        pid = 0
-        id = nil
-        onExit = nil
-        input.removeAll()
+    private func closeTerminal(_ owner: UUID) {
+        guard let session = sessions.removeValue(forKey: owner) else { return }
+        alpine_terminal_close(session.handle)
     }
 
     func close(_ owner: UUID) {
+        queue.async { self.closeTerminal(owner) }
+    }
+
+    func stopProject() {
         queue.async {
-            guard self.id == owner else { return }
-            self.closeTerminal()
-            alpine_stop_all()
+            for owner in Array(self.sessions.keys) { self.closeTerminal(owner) }
+            if self.booted { alpine_stop_all() }
+            // Force the next start to unmount and bind the correct project.
+            self.projectURL = nil
         }
     }
 
     func start(_ owner: UUID, directory: URL, output: TerminalOutput,
                ended: @escaping () -> Void) throws {
-        closeTerminal()
-        // Reboot before rebinding so background processes from the previous
-        // project cannot follow the new /project mount.
+        closeTerminal(owner)
+        // Only a project change shuts down other shells. Tabs share one mount.
         if booted && projectURL != directory {
+            for previous in Array(sessions.keys) { closeTerminal(previous) }
             alpine_stop_all()
             for _ in 0..<200 where !alpine_idle() {
                 alpine_reap()
@@ -116,8 +124,10 @@ private final class AlpineShell {
             booted = false
         }
         try boot()
-        try check(alpine_bind("/project", directory.path, false))
-        projectURL = directory
+        if projectURL != directory {
+            try check(alpine_bind("/project", directory.path, false))
+            projectURL = directory
+        }
         let callbacks = AlpineTerminalCallbacks(output: { context, pointer, count in
             guard let context, let pointer else { return }
             Unmanaged<TerminalOutput>.fromOpaque(context).takeUnretainedValue()
@@ -131,41 +141,41 @@ private final class AlpineShell {
         let environment = "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\0HOME=/root\0TERM=xterm-256color\0SHELL=/bin/sh\0"
         // Configure DNS through the guest filesystem and preserve existing settings.
         let command = "if [ ! -e /etc/resolv.conf ]; then (umask 022; printf '%s\\n' 'nameserver 1.1.1.1' 'nameserver 8.8.8.8' > /etc/resolv.conf); fi; cd /project && exec /bin/sh -i"
+        var handle: OpaquePointer?
         let result = alpine_terminal_start(command, environment, 24, 80,
             Unmanaged.passRetained(output).toOpaque(), callbacks, &handle)
         try check(result)
-        pid = result
-        id = owner
-        onExit = ended
+        guard let handle else { throw GitFailure("Alpine did not return a terminal.") }
+        sessions[owner] = Session(handle: handle, pid: result, onExit: ended)
     }
 
     func write(_ data: Data, owner: UUID) {
-        guard owner == id, let handle else { return }
-        let wasEmpty = input.isEmpty
-        input.append(data)
-        guard wasEmpty else { return }
-        drainInput(handle, owner: owner)
+        guard let session = sessions[owner] else { return }
+        let wasEmpty = session.input.isEmpty
+        session.input.append(data)
+        if wasEmpty { drainInput(session, owner: owner) }
     }
 
-    private func drainInput(_ handle: OpaquePointer, owner: UUID) {
-        guard owner == id, self.handle == handle, !input.isEmpty else { return }
-        let count = input.withUnsafeBytes {
-            alpine_terminal_input(handle, $0.bindMemory(to: CChar.self).baseAddress, $0.count)
+    private func drainInput(_ session: Session, owner: UUID) {
+        guard sessions[owner] === session, !session.input.isEmpty else { return }
+        let count = session.input.withUnsafeBytes {
+            alpine_terminal_input(session.handle, $0.bindMemory(to: CChar.self).baseAddress, $0.count)
         }
-        if count > 0 { input.removeFirst(count) }
-        if !input.isEmpty {
-            queue.asyncAfter(deadline: .now() + .milliseconds(10)) {
-                self.drainInput(handle, owner: owner)
+        if count > 0 { session.input.removeFirst(count) }
+        if !session.input.isEmpty {
+            queue.asyncAfter(deadline: .now() + .milliseconds(10)) { [weak session] in
+                guard let session else { return }
+                self.drainInput(session, owner: owner)
             }
         }
     }
 
     func resize(_ owner: UUID, rows: Int32, cols: Int32) {
-        if owner == id, let handle { alpine_terminal_resize(handle, rows, cols) }
+        if let session = sessions[owner] { alpine_terminal_resize(session.handle, rows, cols) }
     }
 
     func drained(_ owner: UUID) {
-        if owner == id, let handle { alpine_terminal_drained(handle) }
+        if let session = sessions[owner] { alpine_terminal_drained(session.handle) }
     }
 }
 
@@ -299,7 +309,9 @@ final class AlpineSession: ObservableObject {
     private let id = UUID()
     private let shell = AlpineShell.shared
     private var started = false
+    private var closed = false
     private var ready = false
+    private var viewCreated = false
     private var rendering = false
     private let selectionGesture = TerminalSelectionGesture()
     private var selectionView: TerminalSelectionView?
@@ -312,6 +324,7 @@ final class AlpineSession: ObservableObject {
         DispatchQueue.main.async { self?.flush() }
     }
     lazy var view: WKWebView = {
+        viewCreated = true
         let config = WKWebViewConfiguration()
         let bridge = TerminalBridge()
         bridge.session = self
@@ -330,13 +343,13 @@ final class AlpineSession: ObservableObject {
     }()
 
     func start(workspace: Workspace, project: String) async {
-        guard !started else { return }
+        guard !started, !closed else { return }
         started = true
         self.workspace = workspace
         self.project = project
         do {
             let url = try await workspace.projectURL(project)
-            guard workspace.project == project, !Task.isCancelled else { started = false; return }
+            guard !closed, workspace.project == project, !Task.isCancelled else { started = false; return }
             let buffer = output
             shell.queue.async { [weak self, shell, id] in
                 guard self != nil else { return }
@@ -356,6 +369,7 @@ final class AlpineSession: ObservableObject {
     }
 
     func restart(workspace: Workspace, project: String) async {
+        guard !closed else { return }
         message = nil
         started = false
         await start(workspace: workspace, project: project)
@@ -433,8 +447,16 @@ final class AlpineSession: ObservableObject {
         Task { await workspace.refreshAfterShell(project) }
     }
 
-    func close() {
+    func deactivate() {
         dismissSelection()
+        if viewCreated { view.endEditing(true) }
+    }
+
+    static func stopProject() { AlpineShell.shared.stopProject() }
+
+    func close() {
+        closed = true
+        deactivate()
         shell.close(id)
     }
     deinit { shell.close(id) }

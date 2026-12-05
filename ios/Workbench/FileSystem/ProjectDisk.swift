@@ -21,6 +21,14 @@ struct Entry: Identifiable {
     var name: String { path.last ?? "" }
 }
 
+struct TrashEntry: Codable, Identifiable {
+    let id: UUID
+    let path: [String]
+    let folder: Bool
+    let deletedAt: Date
+    var name: String { path.last ?? "" }
+}
+
 struct SearchHit: Identifiable {
     let path: [String]
     let line: Int?
@@ -237,6 +245,87 @@ actor ProjectDisk {
         defer { try? fm.removeItem(at: pending) }
         try fm.copyItem(at: staged, to: pending)
         try fm.moveItem(at: pending, to: target)
+    }
+
+    func copyEntry(_ path: [String], into parent: [String], duplicate: Bool = false) throws -> [String] {
+        guard path.count > 1, !parent.isEmpty, path.first == parent.first,
+              let name = path.last else { throw DiskError.drop }
+        guard !parent.starts(with: path) else { throw DiskError.recursiveMove }
+        let source = try checked(path)
+        let isFolder = try source.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
+        let folder = try checked(parent)
+        guard try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else { throw DiskError.drop }
+        var targetName = name
+        if duplicate || Array(path.dropLast()) == parent {
+            let ext = isFolder ? "" : (name as NSString).pathExtension
+            let stem = ext.isEmpty ? name : (name as NSString).deletingPathExtension
+            var number = 1
+            repeat {
+                let suffix = number == 1 ? " copy" : " copy \(number)"
+                targetName = stem + suffix + (ext.isEmpty ? "" : "." + ext)
+                number += 1
+            } while fm.fileExists(atPath: try checked(parent + [targetName]).path)
+        }
+        let staged = try Self.stageDrop(source, suggestedName: targetName)
+        defer { try? fm.removeItem(at: staged.deletingLastPathComponent()) }
+        try importDrop(staged, into: parent)
+        return parent + [targetName]
+    }
+
+    private func trashDirectory() throws -> URL {
+        let url = metadata.appendingPathComponent("WorkspaceTrash", isDirectory: true)
+        try fm.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    func trashEntries() throws -> [TrashEntry] {
+        try fm.contentsOfDirectory(at: trashDirectory(), includingPropertiesForKeys: nil)
+            .compactMap { folder in
+                guard let data = try? Data(contentsOf: folder.appendingPathComponent("record.json")),
+                      let record = try? JSONDecoder().decode(TrashEntry.self, from: data),
+                      folder.lastPathComponent == record.id.uuidString,
+                      fm.fileExists(atPath: folder.appendingPathComponent("payload").path) else { return nil }
+                return record
+            }.sorted { $0.deletedAt > $1.deletedAt }
+    }
+
+    func trash(_ path: [String]) throws {
+        guard !path.isEmpty, path.count > 1 || path.first != mounted?.id else { throw DiskError.name }
+        let source = try checked(path)
+        let folder = try source.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
+        let record = TrashEntry(id: UUID(), path: path, folder: folder, deletedAt: Date())
+        let location = try trashDirectory().appendingPathComponent(record.id.uuidString, isDirectory: true)
+        try fm.createDirectory(at: location, withIntermediateDirectories: false)
+        do {
+            try JSONEncoder().encode(record).write(to: location.appendingPathComponent("record.json"), options: .atomic)
+            try fm.moveItem(at: source, to: location.appendingPathComponent("payload"))
+        } catch {
+            // Never discard a payload if the provider has already moved it.
+            if !fm.fileExists(atPath: location.appendingPathComponent("payload").path) {
+                try? fm.removeItem(at: location)
+            }
+            throw error
+        }
+    }
+
+    func restoreTrash(_ id: UUID) throws -> [String] {
+        guard let record = try trashEntries().first(where: { $0.id == id }) else { throw DiskError.drop }
+        let path = record.path
+        guard path.first?.hasPrefix(".external-") != true || mounted?.id == path.first else { throw DiskError.drop }
+        let target = try checked(path)
+        guard !fm.fileExists(atPath: target.path) else { throw CocoaError(.fileWriteFileExists) }
+        guard try target.deletingLastPathComponent().resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
+            throw DiskError.drop
+        }
+        let location = try trashDirectory().appendingPathComponent(id.uuidString)
+        try fm.moveItem(at: location.appendingPathComponent("payload"), to: target)
+        try? fm.removeItem(at: location)
+        return path
+    }
+
+    func permanentlyDeleteTrash(_ id: UUID) throws {
+        guard try trashEntries().contains(where: { $0.id == id }) else { throw DiskError.drop }
+        try fm.removeItem(at: trashDirectory().appendingPathComponent(id.uuidString))
     }
 
     func moveEntry(_ path: [String], into parent: [String]) throws {

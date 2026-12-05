@@ -35,6 +35,26 @@ final class PersistenceTests: XCTestCase {
         terminal.tap()
         terminal.typeText("test -f /etc/alpine-release && mkdir sample && cd sample && touch proof && cd .. && ls sample | tr a-z A-Z\n")
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "PROOF")).firstMatch.waitForExistence(timeout: 30))
+        // Each terminal has an independent environment. Closing the second
+        // shell must leave the first session and its environment intact.
+        terminal.typeText("export TAB_MARKER=alive\n")
+        let newTerminal = app.buttons["New terminal"].firstMatch
+        XCTAssertTrue(newTerminal.waitForExistence(timeout: 10))
+        newTerminal.tap()
+        let secondTab = app.buttons["Terminal 2"].firstMatch
+        XCTAssertTrue(secondTab.waitForExistence(timeout: 10))
+        let secondTerminal = app.webViews["terminal.alpine"].firstMatch
+        let secondReady = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Shell ready"), object: secondTerminal)
+        XCTAssertEqual(XCTWaiter.wait(for: [secondReady], timeout: 45), .completed)
+        secondTerminal.tap()
+        secondTerminal.typeText("test -z \"$TAB_MARKER\" && printf '%s%s\\n' SECOND _OK\n")
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "SECOND_OK")).firstMatch.waitForExistence(timeout: 30))
+        app.buttons["Close terminal 2"].tap()
+        XCTAssertTrue(app.buttons["Terminal 1"].firstMatch.waitForExistence(timeout: 10))
+        let firstTerminal = app.webViews["terminal.alpine"].firstMatch
+        firstTerminal.tap()
+        firstTerminal.typeText("test \"$TAB_MARKER\" = alive && printf '%s%s\\n' FIRST _OK\n")
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "FIRST_OK")).firstMatch.waitForExistence(timeout: 30))
         exit.tap()
         XCTAssertTrue(projects.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(expand.waitForExistence(timeout: 10), app.debugDescription)

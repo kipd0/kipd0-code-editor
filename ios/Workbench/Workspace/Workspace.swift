@@ -5,6 +5,7 @@ import Combine
 final class Workspace: ObservableObject {
     private let disk = ProjectDisk(documents: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0])
     @Published var projects: [Entry] = []
+    @Published private(set) var trashItems: [TrashEntry] = []
     @Published var recent = UserDefaults.standard.stringArray(forKey: "recent") ?? []
     @Published var project: String?
     @Published private(set) var tree: [[String]: [Entry]] = [:] {
@@ -468,9 +469,35 @@ final class Workspace: ObservableObject {
         workingTreeChanges.send(())
     }
 
+    func copyEntry(_ path: [String], into parent: [String], duplicate: Bool = false) async throws {
+        guard project == path.first, project == parent.first else { throw DiskError.drop }
+        try requireSaved(tabs.filter { $0.starts(with: path) })
+        _ = try await disk.copyEntry(path, into: parent, duplicate: duplicate)
+        tree[parent] = try await disk.entries(parent)
+        workingTreeChanges.send(())
+    }
+
+    func refreshTrash() async throws { trashItems = try await disk.trashEntries() }
+
+    func restoreTrash(_ id: UUID) async throws {
+        let path = try await disk.restoreTrash(id)
+        try await refreshTrash()
+        if path.count == 1 { try await refreshProjects() }
+        else if project == path.first {
+            let parent = Array(path.dropLast())
+            if tree[parent] != nil { tree[parent] = try await disk.entries(parent) }
+            workingTreeChanges.send(())
+        }
+    }
+
+    func permanentlyDeleteTrash(_ id: UUID) async throws {
+        try await disk.permanentlyDeleteTrash(id)
+        try await refreshTrash()
+    }
+
     func change(_ path: [String], newName: String?) async throws {
         if let newName { try await disk.rename(path, to: newName) }
-        else { try await disk.delete(path) }
+        else { try await disk.trash(path) }
         let removed = tabs.filter { $0.starts(with: path) }
         for tab in removed {
             buffers.removeValue(forKey: tab)
