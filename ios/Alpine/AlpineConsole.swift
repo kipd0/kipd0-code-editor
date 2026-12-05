@@ -128,7 +128,9 @@ private final class AlpineShell {
             if let context { Unmanaged<TerminalOutput>.fromOpaque(context).release() }
         })
         let environment = "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\0HOME=/root\0TERM=xterm-256color\0SHELL=/bin/sh\0"
-        let result = alpine_terminal_start("cd /project && exec /bin/sh -i", environment, 24, 80,
+        // Configure DNS through the guest filesystem and preserve existing settings.
+        let command = "if [ ! -e /etc/resolv.conf ]; then (umask 022; printf '%s\\n' 'nameserver 1.1.1.1' 'nameserver 8.8.8.8' > /etc/resolv.conf); fi; cd /project && exec /bin/sh -i"
+        let result = alpine_terminal_start(command, environment, 24, 80,
             Unmanaged.passRetained(output).toOpaque(), callbacks, &handle)
         try check(result)
         pid = result
@@ -196,6 +198,9 @@ final class AlpineSession: ObservableObject {
         config.userContentController.add(bridge, name: "alpine")
         let view = WKWebView(frame: .zero, configuration: config)
         view.accessibilityIdentifier = "terminal.alpine"
+        view.scrollView.showsVerticalScrollIndicator = false
+        view.scrollView.showsHorizontalScrollIndicator = false
+        view.scrollView.bounces = false
         if let url = Bundle.main.url(forResource: "terminal", withExtension: "html", subdirectory: "Alpine") {
             view.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
         }
