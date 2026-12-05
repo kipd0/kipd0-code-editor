@@ -1,7 +1,10 @@
 package dev.kipd0.workbench
 
 import android.app.Activity
-import android.app.Dialog
+import android.content.Intent
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.util.AtomicFile
 import android.os.Bundle
 import android.graphics.Color
 import android.util.Base64
@@ -12,6 +15,9 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
@@ -24,6 +30,34 @@ class MainActivity : Activity() {
     private val backend = TermuxBackend()
     private val shells = ConcurrentHashMap<String, ChannelShell>()
     private val lock = Any()
+    private val fileWorker = Executors.newSingleThreadExecutor()
+    private val terminalWorker = Executors.newSingleThreadExecutor()
+    private val journalWorker = Executors.newSingleThreadExecutor()
+    private val outputWindows = ConcurrentHashMap<String, Semaphore>()
+    private var transfer: Pair<String, String>? = null
+
+    private fun journal(key: String): AtomicFile {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(key.toByteArray()).joinToString("") { "%02x".format(it) }
+        return AtomicFile(java.io.File(filesDir, "journal/$digest.json"))
+    }
+
+    private fun checkpoint(key: String, value: String): Boolean {
+        require(value.length <= 26 * 1024 * 1024) { "Recovery record exceeds size limit." }
+        val file = journal(key)
+        if (value.isEmpty()) file.delete()
+        else {
+            val output = file.startWrite()
+            try {
+                output.write(value.toByteArray())
+                file.finishWrite(output)
+            } catch (e: Exception) {
+                file.failWrite(output)
+                throw e
+            }
+        }
+        return true
+    }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -55,12 +89,73 @@ class MainActivity : Activity() {
             addView(web,android.widget.LinearLayout.LayoutParams(-1,-1))
         }
         setContentView(rootLayout)
+        transfer = state?.getString("operation")?.let { it to state.getString("transferPath").orEmpty() }
+        web.setOnDragListener { _, event ->
+            if (event.action == android.view.DragEvent.ACTION_DRAG_STARTED) {
+                return@setOnDragListener event.clipDescription?.hasMimeType("text/uri-list") == true
+            }
+            if (event.action == android.view.DragEvent.ACTION_DROP) {
+                val data = event.clipData ?: return@setOnDragListener false
+                val uris = (0 until data.itemCount).mapNotNull { data.getItemAt(it).uri }
+                    .filter { it.scheme == "content" }
+                if (uris.isEmpty()) return@setOnDragListener false
+                val permissions = requestDragAndDropPermissions(event)
+                fileWorker.execute {
+                    try { runTransfer("importFile", dropProject, uris) }
+                    finally { permissions?.release() }
+                }
+            }
+            true
+        }
         web.loadUrl("file:///android_asset/workbench.html")
+    }
+
+    @Volatile private var dropProject = ""
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        transfer?.let { (operation, path) ->
+            outState.putString("operation", operation)
+            outState.putString("transferPath", path)
+        }
+        super.onSaveInstanceState(outState)
+    }
+
+    @Deprecated("SAF activity result")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != 40) return
+        val (operation, path) = transfer ?: return
+        transfer = null
+        if (resultCode != RESULT_OK || data == null) return
+        val clip = data.clipData
+        val uris = if (clip == null) listOfNotNull(data.data)
+            else (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+        fileWorker.execute { runTransfer(operation, path, uris) }
+    }
+
+    private fun runTransfer(operation: String, path: String, uris: List<Uri>) {
+        try {
+            require(uris.isNotEmpty() && uris.all { it.scheme == "content" }) { "Choose documents from Android Storage." }
+            val store = DocumentTransfer(contentResolver, backend)
+            synchronized(lock) {
+                when (operation) {
+                    "importFolder" -> store.importTree(uris.single(), path)
+                    "importFile" -> {
+                        require(path.isNotEmpty()) { "Open a project before importing files." }
+                        uris.forEach { store.importFile(it, path) }
+                    }
+                    "export" -> store.export(path, uris.single())
+                }
+            }
+            emit("transferDone", "", if (operation == "export") "Export complete" else "Import complete")
+        } catch (e: Exception) {
+            emit("transferError", "", e.message ?: "Storage transfer failed.")
+        }
     }
 
     private fun emit(event: String, id: String, data: String) {
         runOnUiThread {
-            if (!isDestroyed) web.evaluateJavascript("window.receive(" + JSONObject.quote(event) + "," + JSONObject.quote(id) + "," + JSONObject.quote(data) + ")", null)
+            if (!isDestroyed) web.evaluateJavascript("window.receive?.(" + JSONObject.quote(event) + "," + JSONObject.quote(id) + "," + JSONObject.quote(data) + ")", null)
         }
     }
     private fun result(block: () -> Any?): String = try {
@@ -68,17 +163,75 @@ class MainActivity : Activity() {
     } catch (e: Exception) { JSONObject().put("ok",false).put("error",e.message ?: e.javaClass.simpleName).toString() }
 
     inner class Bridge {
-        @JavascriptInterface fun connect(user: String, password: String, hostKey: String): String = result {
+        @JavascriptInterface fun request(id: String, method: String, json: String) {
+            val worker = when (method) {
+                "send", "resize", "closeShell" -> terminalWorker
+                "checkpoint", "journal" -> journalWorker
+                else -> fileWorker
+            }
+            worker.execute {
+                val response = try {
+                    val a = JSONArray(json)
+                    fun str(i: Int) = a.getString(i)
+                    when (method) {
+                        "connect" -> connect(str(0), str(1), str(2))
+                        "list" -> list(str(0))
+                        "read" -> read(str(0))
+                        "save" -> save(str(0), str(1), str(2))
+                        "create" -> create(str(0), a.getBoolean(1))
+                        "rename" -> rename(str(0), str(1))
+                        "copy" -> copy(str(0), str(1))
+                        "trash" -> result { synchronized(lock) { backend.trash(str(0)) } }
+                        "trashItems" -> result { synchronized(lock) { backend.trashItems() } }
+                        "restoreTrash" -> result { synchronized(lock) { backend.restoreTrash(str(0)) } }
+                        "deleteTrash" -> deleteTrash(str(0))
+                        "shell" -> shell(str(0), str(1), a.getInt(2), a.getInt(3))
+                        "send" -> send(str(0), str(1))
+                        "resize" -> result { resize(str(0), a.getInt(1), a.getInt(2)) }
+                        "closeShell" -> result { closeShell(str(0)) }
+                        "preview" -> preview(str(0), str(1))
+                        "checkpoint" -> result { checkpoint(str(0), str(1)) }
+                        "journal" -> result {
+                            try { journal(str(0)).readFully().toString(Charsets.UTF_8) }
+                            catch (_: java.io.FileNotFoundException) { "" }
+                        }
+                        else -> error("Unknown workbench operation")
+                    }
+                } catch (e: Exception) { result { throw e } }
+                emit("result", id, response)
+            }
+        }
+
+        @JavascriptInterface fun setDropProject(path: String) { dropProject = path }
+
+        @JavascriptInterface fun acknowledgeOutput(id: String) {
+            outputWindows[id]?.release()
+        }
+
+        @JavascriptInterface fun pick(operation: String, path: String) = runOnUiThread {
+            if (transfer != null || isDestroyed) return@runOnUiThread
+            val picker = when (operation) {
+                "importFile" -> Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
+                    .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                "importFolder", "export" -> Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                else -> return@runOnUiThread
+            }
+            transfer = operation to path
+            try { startActivityForResult(picker, 40) }
+            catch (e: Exception) { transfer = null; emit("transferError", "", e.message.orEmpty()) }
+        }
+
+        private fun connect(user: String, password: String, hostKey: String): String = result {
             synchronized(lock) { shells.values.forEach { it.disconnect() }; shells.clear(); backend.connect(user,password,hostKey) }
         }
-        @JavascriptInterface fun list(path: String): String = result { synchronized(lock) { backend.list(path) } }
-        @JavascriptInterface fun read(path: String): String = result { synchronized(lock) { backend.read(path) } }
-        @JavascriptInterface fun save(path: String, content: String, expected: String): String = result { synchronized(lock) { backend.save(path,content,expected) } }
-        @JavascriptInterface fun create(path: String, directory: Boolean): String = result { synchronized(lock) { backend.create(path,directory) } }
-        @JavascriptInterface fun rename(from: String,to: String): String = result { synchronized(lock) { backend.rename(from,to) } }
-        @JavascriptInterface fun copy(from: String,to: String): String = result { synchronized(lock) { backend.copy(from,to) } }
-        @JavascriptInterface fun deleteTrash(path: String): String = result { synchronized(lock) { backend.deleteTrash(path) } }
-        @JavascriptInterface fun shell(id: String, path: String, cols: Int, rows: Int): String = result {
+        private fun list(path: String): String = result { synchronized(lock) { backend.list(path) } }
+        private fun read(path: String): String = result { synchronized(lock) { backend.read(path) } }
+        private fun save(path: String, content: String, expected: String): String = result { synchronized(lock) { backend.save(path,content,expected) } }
+        private fun create(path: String, directory: Boolean): String = result { synchronized(lock) { backend.create(path,directory) } }
+        private fun rename(from: String,to: String): String = result { synchronized(lock) { backend.rename(from,to) } }
+        private fun copy(from: String,to: String): String = result { synchronized(lock) { backend.copy(from,to) } }
+        private fun deleteTrash(path: String): String = result { synchronized(lock) { backend.deleteTrash(path) } }
+        private fun shell(id: String, path: String, cols: Int, rows: Int): String = result {
             val (channel, workingDir) = synchronized(lock) { backend.shell(cols,rows) to backend.quotePath(path) }
             try {
                 val input = channel.inputStream
@@ -86,15 +239,19 @@ class MainActivity : Activity() {
                 channel.connect(10000)
                 val old = shells.put(id,channel); old?.disconnect()
                 output.write(("cd -- " + workingDir + "\n").toByteArray()); output.flush()
+                val window = Semaphore(8)
+                outputWindows[id] = window
                 thread(name="termux-pty-$id",isDaemon=true) {
                     try {
                         val bytes = ByteArray(8192)
-                        while (!channel.isClosed) {
+                        while (shells[id] === channel) {
+                            if (!window.tryAcquire(1, TimeUnit.SECONDS)) continue
                             val n = input.read(bytes)
                             if (n < 0) break
-                            if (n > 0) emit("data",id,Base64.encodeToString(bytes,0,n,Base64.NO_WRAP))
+                            emit("data",id,Base64.encodeToString(bytes,0,n,Base64.NO_WRAP))
                         }
                     } catch (_: Exception) {} finally {
+                        outputWindows.remove(id, window)
                         channel.disconnect()
                         if (shells.remove(id,channel)) emit("exit",id,"")
                     }
@@ -102,15 +259,15 @@ class MainActivity : Activity() {
                 true
             } catch (e: Exception) { channel.disconnect(); throw e }
         }
-        @JavascriptInterface fun send(id: String, data: String): String = result {
+        private fun send(id: String, data: String): String = result {
             val channel = shells[id] ?: error("Terminal disconnected")
             synchronized(channel) { val out = channel.outputStream; out.write(data.toByteArray(Charsets.UTF_8)); out.flush() }; true
         }
-        @JavascriptInterface fun resize(id: String, cols: Int, rows: Int) {
+        private fun resize(id: String, cols: Int, rows: Int) {
             shells[id]?.setPtySize(cols.coerceIn(2,500),rows.coerceIn(2,300),0,0)
         }
-        @JavascriptInterface fun closeShell(id: String) { shells.remove(id)?.disconnect() }
-        @JavascriptInterface fun preview(path: String,buffers: String): String = result {
+        private fun closeShell(id: String) { shells.remove(id)?.disconnect() }
+        private fun preview(path: String,buffers: String): String = result {
             synchronized(lock) { backend.read(path) }
             previewBuffers = decodeBuffers(buffers)
             runOnUiThread { if (!isDestroyed) showPreview(path) }; true
@@ -168,6 +325,11 @@ class MainActivity : Activity() {
         preview.settings.javaScriptEnabled = true
         preview.settings.allowFileAccess = false
         preview.settings.allowContentAccess = false
+        preview.settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        preview.settings.javaScriptCanOpenWindowsAutomatically = false
+        preview.settings.setSupportMultipleWindows(false)
+        preview.settings.domStorageEnabled = false
+        CookieManager.getInstance().setAcceptThirdPartyCookies(preview, false)
         preview.webChromeClient=object:WebChromeClient() {
             override fun onConsoleMessage(message:ConsoleMessage):Boolean {
                 logs.addLast(message.messageLevel().name+": "+message.message().take(2000)+" ("+message.lineNumber()+")")
@@ -183,13 +345,30 @@ class MainActivity : Activity() {
             override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse {
                 val url = req.url
                 try {
-                    require(url.scheme == "https" && url.host == "preview.invalid")
+                    require(req.method == "GET" && url.scheme == "https" && url.host == "preview.invalid" && url.port == -1)
                     val target = url.pathSegments.joinToString("/")
                     require(target.substringBefore("/") == project)
                     require(url.pathSegments.all { it.isNotEmpty() && it!="." && it!=".." && !it.contains('/') })
+                    require(url.pathSegments.drop(1).none { it.startsWith(".kipd0-") || it == ".git" })
                     val bytes = previewBuffers[target]?.toByteArray(Charsets.UTF_8) ?: synchronized(lock) { backend.bytes(target,8*1024*1024) }
-                    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(target.substringAfterLast('.').lowercase()) ?: "application/octet-stream"
-                    return WebResourceResponse(mime,if (mime.startsWith("text/") || mime.contains("javascript") || mime.contains("json")) "UTF-8" else null,ByteArrayInputStream(bytes))
+                    val extension = target.substringAfterLast('.', "").lowercase()
+                    val mime = when (extension) {
+                        "js", "mjs" -> "text/javascript"
+                        "svg" -> "image/svg+xml"
+                        "wasm" -> "application/wasm"
+                        else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
+                    }
+                    val headers = mapOf(
+                        "Cache-Control" to "no-store",
+                        "X-Content-Type-Options" to "nosniff",
+                        "Content-Security-Policy" to
+                            "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' blob:; " +
+                            "style-src 'self' 'unsafe-inline'; worker-src 'none'; form-action 'none'; " +
+                            "object-src 'none'; base-uri 'self'"
+                    )
+                    return WebResourceResponse(mime,
+                        if (mime.startsWith("text/") || mime.contains("javascript") || mime.contains("json")) "UTF-8" else null,
+                        200, "OK", headers, ByteArrayInputStream(bytes))
                 } catch (_: Exception) {
                     return WebResourceResponse("text/plain","UTF-8",404,"Not found",emptyMap(),ByteArrayInputStream("Not found".toByteArray()))
                 }
@@ -208,6 +387,16 @@ class MainActivity : Activity() {
         rootLayout.addView(pane);layoutPreview()
         preview.loadUrl("https://preview.invalid/" + path.split("/").joinToString("/") { android.net.Uri.encode(it) })
     }
+    override fun onPause() {
+        emit("pause", "", "")
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::web.isInitialized) emit("resume", "", "")
+    }
+
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
         layoutPreview()
@@ -220,13 +409,16 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         closePreview()
         shells.values.forEach { it.disconnect() }; shells.clear()
-        backend.close()
+        terminalWorker.shutdownNow()
+        fileWorker.execute { synchronized(lock) { backend.close() } }
+        fileWorker.shutdown()
+        journalWorker.shutdown()
         web.removeJavascriptInterface("Native"); web.destroy()
         super.onDestroy()
     }
 }
 
-private class TermuxBackend {
+internal class TermuxBackend {
     private var session: Session? = null
     private var sftp: ChannelSftp? = null
     private var root = ""
@@ -243,6 +435,9 @@ private class TermuxBackend {
         connection.setConfig("server_host_key",parts[0])
         connection.setConfig("PreferredAuthentications","password,keyboard-interactive")
         connection.setPassword(password)
+        connection.serverAliveInterval = 15000
+        connection.serverAliveCountMax = 3
+        connection.timeout = 30000
         try {
             connection.connect(10000)
             session=connection
@@ -258,6 +453,7 @@ private class TermuxBackend {
     private fun channel() = sftp?.takeIf { it.isConnected } ?: error("Connect to Termux first.")
     private fun absolute(path: String, missingLeaf: Boolean = false): String {
         val c = channel()
+        require(c.lstat(root).let { it.isDir && !it.isLink }) { "Projects root is unavailable." }
         if (path.isEmpty()) return root
         val parts = path.split('/')
         require(parts.all { it.isNotEmpty() && it != "." && it != ".." && it.none { ch -> ch in "\\\\*?[]" || ch == '\u0000' } }) { "Invalid path" }
@@ -342,10 +538,72 @@ private class TermuxBackend {
         copyEntry(source,dest)
         return true
     }
+    fun upload(path: String, input: java.io.InputStream) {
+        channel().put(input, absolute(path, true))
+    }
+
+    fun download(path: String, output: java.io.OutputStream) {
+        channel().get(absolute(path), output)
+    }
+
+    fun cleanupTransfer(path: String) {
+        require(path.substringAfterLast('/').startsWith(".kipd0-import-"))
+        try { removeEntry(absolute(path)) } catch (_: SftpException) {}
+    }
+
+    private fun trashFolder() {
+        try { create(".kipd0-trash", true) }
+        catch (e: IllegalStateException) { require(channel().lstat(absolute(".kipd0-trash")).isDir) }
+    }
+
+    fun trash(path: String): Boolean {
+        require(!path.startsWith(".kipd0-trash") && path.isNotEmpty())
+        trashFolder()
+        val entry = ".kipd0-trash/" + java.util.UUID.randomUUID()
+        create(entry, true)
+        val metadata = JSONObject().put("path", path).put("at", System.currentTimeMillis())
+        try {
+            channel().put(ByteArrayInputStream(metadata.toString().toByteArray()), absolute("$entry/metadata.json", true))
+            rename(path, "$entry/item")
+        } catch (e: Exception) {
+            try { deleteTrash(entry) } catch (_: Exception) {}
+            throw e
+        }
+        return true
+    }
+
+    fun trashItems(): JSONArray {
+        trashFolder()
+        val entries = list(".kipd0-trash")
+        return JSONArray().apply {
+            for (i in 0 until entries.length()) {
+                val entry = ".kipd0-trash/" + entries.getJSONObject(i).getString("name")
+                try {
+                    absolute("$entry/item")
+                    put(JSONObject(read("$entry/metadata.json")).put("dest", entry))
+                } catch (_: SftpException) {
+                    // Interrupted moves and legacy trash entries have no complete record.
+                } catch (_: org.json.JSONException) {}
+            }
+        }
+    }
+
+    fun restoreTrash(entry: String): Boolean {
+        require(entry.startsWith(".kipd0-trash/") && entry.count { it == '/' } == 1)
+        val path = JSONObject(read("$entry/metadata.json")).getString("path")
+        require(path.isNotEmpty() && !path.startsWith(".kipd0-trash"))
+        rename("$entry/item", path)
+        deleteTrash(entry)
+        return true
+    }
+
     fun deleteTrash(path:String):Boolean {
         require(path.startsWith(".kipd0-trash/") && path.count { it=='/' }==1)
-        val c=channel()
-        fun removeEntry(p:String) {
+        removeEntry(absolute(path)); return true
+    }
+
+    private fun removeEntry(p: String) {
+        val c = channel()
             val attrs=c.lstat(p)
             if(attrs.isDir && !attrs.isLink) {
                 for(item in c.ls(p).filterIsInstance<ChannelSftp.LsEntry>()) {
@@ -355,8 +613,6 @@ private class TermuxBackend {
                 }
                 c.rmdir(p)
             } else c.rm(p)
-        }
-        removeEntry(absolute(path));return true
     }
     fun quotePath(path: String): String = "'" + absolute(path).replace("'","'\\''") + "'"
     fun shell(cols:Int,rows:Int): ChannelShell {
