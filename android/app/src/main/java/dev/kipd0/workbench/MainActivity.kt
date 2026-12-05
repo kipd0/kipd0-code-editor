@@ -1,0 +1,247 @@
+package dev.kipd0.workbench
+
+import android.app.Activity
+import android.app.Dialog
+import android.os.Bundle
+import android.graphics.Color
+import android.util.Base64
+import android.webkit.*
+import com.jcraft.jsch.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.concurrent.thread
+
+class MainActivity : Activity() {
+    private lateinit var web: WebView
+    private val backend = TermuxBackend()
+    private val shells = ConcurrentHashMap<String, ChannelShell>()
+    private val lock = Any()
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        window.statusBarColor = Color.rgb(32,35,43)
+        window.navigationBarColor = Color.rgb(32,35,43)
+        web = WebView(this)
+        web.setBackgroundColor(Color.rgb(21,23,28))
+        web.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            allowFileAccess = true
+            allowContentAccess = false
+            @Suppress("DEPRECATION")
+            allowFileAccessFromFileURLs = false
+            @Suppress("DEPRECATION")
+            allowUniversalAccessFromFileURLs = false
+        }
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = true
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                if (request.url.scheme == "file" && request.url.path?.startsWith("/android_asset/") == true) return null
+                return WebResourceResponse("text/plain","UTF-8",ByteArrayInputStream(ByteArray(0)))
+            }
+        }
+        web.webChromeClient = WebChromeClient()
+        web.addJavascriptInterface(Bridge(), "Native")
+        setContentView(web)
+        web.loadUrl("file:///android_asset/workbench.html")
+    }
+
+    private fun emit(event: String, id: String, data: String) {
+        runOnUiThread {
+            if (!isDestroyed) web.evaluateJavascript("window.receive(" + JSONObject.quote(event) + "," + JSONObject.quote(id) + "," + JSONObject.quote(data) + ")", null)
+        }
+    }
+    private fun result(block: () -> Any?): String = try {
+        JSONObject().put("ok",true).put("value",block() ?: JSONObject.NULL).toString()
+    } catch (e: Exception) { JSONObject().put("ok",false).put("error",e.message ?: e.javaClass.simpleName).toString() }
+
+    inner class Bridge {
+        @JavascriptInterface fun connect(user: String, password: String, hostKey: String): String = result {
+            synchronized(lock) { shells.values.forEach { it.disconnect() }; shells.clear(); backend.connect(user,password,hostKey) }
+        }
+        @JavascriptInterface fun list(path: String): String = result { synchronized(lock) { backend.list(path) } }
+        @JavascriptInterface fun read(path: String): String = result { synchronized(lock) { backend.read(path) } }
+        @JavascriptInterface fun save(path: String, content: String, expected: String): String = result { synchronized(lock) { backend.save(path,content,expected) } }
+        @JavascriptInterface fun create(path: String, directory: Boolean): String = result { synchronized(lock) { backend.create(path,directory) } }
+        @JavascriptInterface fun rename(from: String,to: String): String = result { synchronized(lock) { backend.rename(from,to) } }
+        @JavascriptInterface fun shell(id: String, path: String, cols: Int, rows: Int): String = result {
+            val channel = synchronized(lock) { backend.shell(cols,rows) }
+            try {
+                val input = channel.inputStream
+                val output = channel.outputStream
+                channel.connect(10000)
+                val old = shells.put(id,channel); old?.disconnect()
+                output.write(("cd -- " + backend.quotePath(path) + "\n").toByteArray()); output.flush()
+                thread(name="termux-pty-$id",isDaemon=true) {
+                    try {
+                        val bytes = ByteArray(8192)
+                        while (!channel.isClosed) {
+                            val n = input.read(bytes)
+                            if (n < 0) break
+                            if (n > 0) emit("data",id,Base64.encodeToString(bytes,0,n,Base64.NO_WRAP))
+                        }
+                    } catch (_: Exception) {} finally {
+                        channel.disconnect()
+                        if (shells.remove(id,channel)) emit("exit",id,"")
+                    }
+                }
+                true
+            } catch (e: Exception) { channel.disconnect(); throw e }
+        }
+        @JavascriptInterface fun send(id: String, data: String): String = result {
+            val channel = shells[id] ?: error("Terminal disconnected")
+            synchronized(channel) { val out = channel.outputStream; out.write(data.toByteArray(Charsets.UTF_8)); out.flush() }; true
+        }
+        @JavascriptInterface fun resize(id: String, cols: Int, rows: Int) {
+            shells[id]?.setPtySize(cols.coerceIn(2,500),rows.coerceIn(2,300),0,0)
+        }
+        @JavascriptInterface fun closeShell(id: String) { shells.remove(id)?.disconnect() }
+        @JavascriptInterface fun preview(path: String): String = result {
+            synchronized(lock) { backend.read(path) }
+            runOnUiThread { if (!isDestroyed) showPreview(path) }; true
+        }
+    }
+
+    private fun showPreview(path: String) {
+        val project = path.substringBefore("/")
+        val dialog = Dialog(this,android.R.style.Theme_Material_NoActionBar)
+        val preview = WebView(this)
+        preview.settings.javaScriptEnabled = true
+        preview.settings.allowFileAccess = false
+        preview.settings.allowContentAccess = false
+        preview.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean =
+                req.url.scheme != "https" || req.url.host != "preview.invalid"
+            override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse {
+                val url = req.url
+                try {
+                    require(url.scheme == "https" && url.host == "preview.invalid")
+                    val target = url.pathSegments.joinToString("/")
+                    require(target.substringBefore("/") == project)
+                    val bytes = synchronized(lock) { backend.bytes(target,8*1024*1024) }
+                    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(target.substringAfterLast('.').lowercase()) ?: "application/octet-stream"
+                    return WebResourceResponse(mime,if (mime.startsWith("text/") || mime.contains("javascript") || mime.contains("json")) "UTF-8" else null,ByteArrayInputStream(bytes))
+                } catch (_: Exception) {
+                    return WebResourceResponse("text/plain","UTF-8",404,"Not found",emptyMap(),ByteArrayInputStream("Not found".toByteArray()))
+                }
+            }
+        }
+        val layout = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.VERTICAL }
+        val toolbar = android.widget.LinearLayout(this)
+        toolbar.addView(android.widget.Button(this).apply { text = "Close Preview"; setOnClickListener { dialog.dismiss() } })
+        toolbar.addView(android.widget.Button(this).apply { text = "Refresh"; setOnClickListener { preview.reload() } })
+        layout.addView(toolbar)
+        layout.addView(preview,android.widget.LinearLayout.LayoutParams(-1,0,1f))
+        dialog.setContentView(layout)
+        dialog.setOnDismissListener { preview.destroy() }
+        dialog.show()
+        preview.loadUrl("https://preview.invalid/" + path.split("/").joinToString("/") { android.net.Uri.encode(it) })
+    }
+
+    override fun onDestroy() {
+        shells.values.forEach { it.disconnect() }; shells.clear()
+        backend.close()
+        web.removeJavascriptInterface("Native"); web.destroy()
+        super.onDestroy()
+    }
+}
+
+private class TermuxBackend {
+    private var session: Session? = null
+    private var sftp: ChannelSftp? = null
+    private var root = ""
+    fun close() { sftp?.disconnect(); session?.disconnect(); sftp=null; session=null }
+    fun connect(user: String,password: String,hostKey: String): String {
+        close()
+        require(user.matches(Regex("[A-Za-z0-9_]+"))) { "Enter the result of whoami in Termux." }
+        val parts = hostKey.trim().split(Regex("\\s+"))
+        require(parts.size >= 2 && parts[0] == "ssh-ed25519") { "Paste the Termux ssh_host_ed25519_key.pub contents." }
+        val jsch = JSch()
+        jsch.setKnownHosts(ByteArrayInputStream(("[127.0.0.1]:8022 " + parts[0] + " " + parts[1] + "\n").toByteArray()))
+        val connection = jsch.getSession(user,"127.0.0.1",8022)
+        connection.setConfig("StrictHostKeyChecking","yes")
+        connection.setConfig("PreferredAuthentications","password,keyboard-interactive")
+        connection.setPassword(password)
+        try {
+            connection.connect(10000)
+            session=connection
+            val channel = connection.openChannel("sftp") as ChannelSftp
+            channel.connect(10000)
+            sftp=channel
+            root=channel.home.trimEnd('/') + "/Projects"
+            try { channel.mkdir(root) } catch (e: SftpException) { if (!channel.lstat(root).isDir) throw e }
+            require(!channel.lstat(root).isLink) { "Projects must not be a symbolic link." }
+            return root
+        } catch(e: Exception) { close(); connection.disconnect(); throw e }
+    }
+    private fun channel() = sftp?.takeIf { it.isConnected } ?: error("Connect to Termux first.")
+    private fun absolute(path: String, missingLeaf: Boolean = false): String {
+        val c = channel()
+        if (path.isEmpty()) return root
+        val parts = path.split('/')
+        require(parts.all { it.isNotEmpty() && it != "." && it != ".." && !it.contains('\\') && !it.contains('\u0000') }) { "Invalid path" }
+        var result = root
+        for ((index,part) in parts.withIndex()) {
+            result += "/" + part
+            try { require(!c.lstat(result).isLink) { "Symbolic links cannot be opened." } }
+            catch(e: SftpException) { if (!(missingLeaf && index == parts.lastIndex && e.id == ChannelSftp.SSH_FX_NO_SUCH_FILE)) throw e }
+        }
+        return result
+    }
+    fun list(path: String): JSONArray {
+        val items=channel().ls(absolute(path)).filterIsInstance<ChannelSftp.LsEntry>()
+        return JSONArray().apply { items.filter { it.filename != "." && it.filename != ".." && !it.attrs.isLink }.sortedWith(compareBy<ChannelSftp.LsEntry>({ !it.attrs.isDir },{ it.filename.lowercase() })).forEach {
+            put(JSONObject().put("name",it.filename).put("folder",it.attrs.isDir))
+        } }
+    }
+    fun bytes(path: String, limit: Int): ByteArray {
+        val location=absolute(path); val c=channel()
+        require(c.stat(location).size <= limit) { "File exceeds size limit." }
+        return c.get(location).use { input ->
+            val output=ByteArrayOutputStream()
+            val buffer=ByteArray(8192)
+            while (true) { val n=input.read(buffer); if(n<0) break; require(output.size()+n<=limit) { "File exceeds size limit." }; output.write(buffer,0,n) }
+            output.toByteArray()
+        }
+    }
+    fun read(path: String): String {
+        val bytes=bytes(path,2*1024*1024)
+        require(!bytes.contains(0.toByte())) { "Binary files cannot be edited." }
+        return Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+    }
+    fun save(path: String, content: String, expected: String): Boolean {
+        val data=content.toByteArray()
+        require(data.size<=2*1024*1024) { "File exceeds size limit." }
+        require(read(path)==expected) { "File changed on disk. Your edits are retained." }
+        val c=channel(); val target=absolute(path)
+        val temporary=target.substringBeforeLast('/')+"/.kipd0-"+java.util.UUID.randomUUID()
+        try {
+            c.put(ByteArrayInputStream(data),temporary)
+            require(read(path)==expected) { "File changed on disk. Your edits are retained." }
+            c.chmod(c.stat(target).permissions and 511,temporary)
+            c.rename(temporary,target)
+        } finally { try { c.rm(temporary) } catch (_: Exception) {} }
+        return true
+    }
+    fun create(path: String, directory: Boolean): Boolean {
+        require(path.isNotEmpty())
+        val target=absolute(path,true); val c=channel()
+        try { c.lstat(target); error("Already exists.") } catch(e:SftpException) { if(e.id!=ChannelSftp.SSH_FX_NO_SUCH_FILE) throw e }
+        if(directory) c.mkdir(target) else c.put(ByteArrayInputStream(ByteArray(0)),target)
+        return true
+    }
+    fun rename(from: String,to: String): Boolean {
+        require(from.isNotEmpty() && to.isNotEmpty())
+        val c=channel(); val destination=absolute(to,true)
+        try { c.lstat(destination); error("Destination exists.") } catch(e:SftpException) { if(e.id!=ChannelSftp.SSH_FX_NO_SUCH_FILE) throw e }
+        c.rename(absolute(from),destination); return true
+    }
+    fun quotePath(path: String): String = "'" + absolute(path).replace("'","'\\''") + "'"
+    fun shell(cols:Int,rows:Int): ChannelShell {
+        val s=session?.takeIf { it.isConnected } ?: error("Connect to Termux first.")
+        return (s.openChannel("shell") as ChannelShell).apply { setPty(true); setPtyType("xterm-256color",cols.coerceIn(2,500),rows.coerceIn(2,300),0,0) }
+    }
+}
