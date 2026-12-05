@@ -17,6 +17,8 @@ jobs:
         run: ios/GitHubTests/test.sh
       - name: Test the preview console
         run: node ios/PreviewTests/console.cjs
+      - name: Test terminal extra keys
+        run: node ios/AlpineTests/keys.cjs
   foundation:
     runs-on: macos-15
     timeout-minutes: 40

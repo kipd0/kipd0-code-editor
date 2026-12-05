@@ -58,7 +58,75 @@ surface.addEventListener('touchend', event => {
 surface.addEventListener('touchcancel', () => { gesture = null; }, touchOptions);
 const send = body => window.webkit.messageHandlers.alpine.postMessage(body);
 surface.addEventListener('focusout', () => send({blur:true}));
-terminal.onData(input => send({input}));
+// One-shot modifiers apply to the next typed character or toolbar key.
+const keys = document.getElementById('terminal-keys');
+const modifiers = {ctrl:false, alt:false};
+const modifierButtons = {};
+function setModifier(name, enabled) {
+    modifiers[name] = enabled;
+    modifierButtons[name].setAttribute('aria-pressed', String(enabled));
+}
+function takeModifiers() {
+    const result = {...modifiers};
+    setModifier('ctrl', false);
+    setModifier('alt', false);
+    return result;
+}
+function modifiedText(input, {ctrl, alt}) {
+    if (ctrl && input.length === 1) {
+        const code = input.toUpperCase().charCodeAt(0);
+        if (code >= 64 && code <= 95) input = String.fromCharCode(code & 31);
+        else if (input === ' ' || input === '2') input = '\x00';
+        else if (input === '?') input = '\x7f';
+    }
+    return alt ? '\x1b' + input : input;
+}
+function specialKey(key, {ctrl, alt}, applicationCursor) {
+    const final = {Up:'A', Down:'B', Right:'C', Left:'D', Home:'H', End:'F'}[key];
+    const number = 1 + (alt ? 2 : 0) + (ctrl ? 4 : 0);
+    if (final) {
+        if (number !== 1) return '\x1b[1;' + number + final;
+        return '\x1b' + (applicationCursor ? 'O' : '[') + final;
+    }
+    const tilde = {PgUp:5, PgDn:6, Insert:2, Delete:3}[key];
+    if (tilde) return '\x1b[' + tilde + (number === 1 ? '' : ';' + number) + '~';
+    return modifiedText({Esc:'\x1b', Tab:'\t', Enter:'\r', Backspace:'\x7f'}[key], {ctrl, alt});
+}
+function addKey(label, description, action) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label;
+    button.setAttribute('aria-label', description);
+    // Preserve textarea focus, while leaving horizontal touch scrolling available.
+    button.addEventListener('mousedown', event => event.preventDefault());
+    button.addEventListener('click', () => {
+        terminal.focus();
+        action();
+    });
+    keys.appendChild(button);
+    return button;
+}
+for (const [name, label] of [['ctrl','Ctrl'], ['alt','Alt']]) {
+    modifierButtons[name] = addKey(label, label + ' modifier', () => setModifier(name, !modifiers[name]));
+    setModifier(name, false);
+}
+for (const [label, key] of [['Esc','Esc'], ['Tab','Tab'], ['←','Left'], ['↓','Down'], ['↑','Up'], ['→','Right'],
+    ['Home','Home'], ['End','End'], ['PgUp','PgUp'], ['PgDn','PgDn'], ['Ins','Insert'], ['Del','Delete'],
+    ['⌫','Backspace'], ['Enter','Enter']]) {
+    addKey(label, key, () => terminal.input(specialKey(key, takeModifiers(), terminal.modes.applicationCursorKeysMode)));
+}
+for (const symbol of ['/', '-', '_', '|', '~', '.', ':', ';', '=', '+', '$', '&', '*', '!', '?',
+    '{', '}', '(', ')', '[', ']', '<', '>', '"', "'", '\\', String.fromCharCode(96)]) {
+    addKey(symbol, symbol, () => terminal.input(symbol));
+}
+terminal.onData(input => {
+    // Do not rewrite multi-character paste or existing escape sequences.
+    if (modifiers.ctrl || modifiers.alt) {
+        const active = takeModifiers();
+        if (input.length === 1) input = modifiedText(input, active);
+    }
+    send({input});
+});
 terminal.onResize(({rows, cols}) => send({rows, cols}));
 new ResizeObserver(() => {
     if (surface.clientWidth && surface.clientHeight) fit.fit();
