@@ -5,6 +5,8 @@ import CryptoKit
 enum DiskError: String, LocalizedError {
     case name = "Use a single name without slashes, leading dots, or surrounding spaces."
     case link = "Symbolic links are unavailable in this workspace."
+    case drop = "Drop a file or folder into an existing project folder."
+    case recursiveMove = "A folder cannot be moved into itself or one of its descendants."
     case format = "Open a UTF-8 text file of 2 MiB or less."
     case tabs = "Close a tab before opening another (20-tab limit)."
     case conflict = "The file changed on disk. Your edits are still open. Copy them before reloading."
@@ -160,6 +162,93 @@ actor ProjectDisk {
             guard !fm.fileExists(atPath: url.path) else { throw CocoaError(.fileWriteFileExists) }
             try fm.createDirectory(at: url, withIntermediateDirectories: false)
         } else { try Data().write(to: url, options: .withoutOverwriting) }
+    }
+
+    // Item providers may delete their temporary URL as soon as their callback
+    // returns. Stage a private copy synchronously while access is still valid.
+    static func stageDrop(_ source: URL, suggestedName: String? = nil) throws -> URL {
+        guard source.isFileURL else { throw DiskError.drop }
+        let fm = FileManager.default
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        var coordinationError: NSError?
+        var result: Result<URL, Error>?
+        NSFileCoordinator().coordinate(readingItemAt: source, options: [], error: &coordinationError) { url in
+            result = Result {
+                let info = try url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
+                guard info.isSymbolicLink != true else { throw DiskError.link }
+                guard info.isDirectory == true || info.isRegularFile == true else { throw DiskError.drop }
+                var name = suggestedName?.isEmpty == false ? suggestedName! : source.lastPathComponent
+                if info.isRegularFile == true, (name as NSString).pathExtension.isEmpty, !source.pathExtension.isEmpty {
+                    name += "." + source.pathExtension
+                }
+                guard !name.isEmpty, !name.hasPrefix("."), !name.contains("/"), !name.contains("\0"),
+                      name == name.trimmingCharacters(in: .whitespacesAndNewlines) else { throw DiskError.name }
+                try validateDropTree(url)
+                let staging = fm.temporaryDirectory.appendingPathComponent("WorkbenchDrop-" + UUID().uuidString, isDirectory: true)
+                try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+                do {
+                    let target = staging.appendingPathComponent(name, isDirectory: info.isDirectory == true)
+                    try fm.copyItem(at: url, to: target)
+                    return target
+                } catch {
+                    try? fm.removeItem(at: staging)
+                    throw error
+                }
+            }
+        }
+        if let coordinationError {
+            if case let .success(staged)? = result { try? fm.removeItem(at: staged.deletingLastPathComponent()) }
+            throw coordinationError
+        }
+        guard let result else { throw DiskError.drop }
+        return try result.get()
+    }
+
+    private static func validateDropTree(_ root: URL) throws {
+        let fm = FileManager.default
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
+        func validate(_ url: URL) throws -> Bool {
+            let values = try url.resourceValues(forKeys: keys)
+            guard values.isSymbolicLink != true else { throw DiskError.link }
+            guard values.isDirectory == true || values.isRegularFile == true else { throw DiskError.drop }
+            return values.isDirectory == true
+        }
+        guard try validate(root) else { return }
+        var enumerationError: Error?
+        guard let items = fm.enumerator(at: root, includingPropertiesForKeys: Array(keys), options: [],
+                                        errorHandler: { _, error in enumerationError = error; return false }) else {
+            throw DiskError.drop
+        }
+        for case let item as URL in items { _ = try validate(item) }
+        if let enumerationError { throw enumerationError }
+    }
+
+    func importDrop(_ staged: URL, into parent: [String]) throws {
+        guard !parent.isEmpty else { throw DiskError.drop }
+        let folder = try checked(parent)
+        guard try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else { throw DiskError.drop }
+        let target = try checked(parent + [staged.lastPathComponent])
+        guard !fm.fileExists(atPath: target.path) else { throw CocoaError(.fileWriteFileExists) }
+        try Self.validateDropTree(staged)
+        // Copy to a hidden sibling first, so a failed transfer never leaves
+        // a partially imported file/folder at the requested destination.
+        let pending = folder.appendingPathComponent(".workbench-drop-" + UUID().uuidString)
+        defer { try? fm.removeItem(at: pending) }
+        try fm.copyItem(at: staged, to: pending)
+        try fm.moveItem(at: pending, to: target)
+    }
+
+    func moveEntry(_ path: [String], into parent: [String]) throws {
+        guard path.count > 1, !parent.isEmpty, path.first == parent.first,
+              let name = path.last else { throw DiskError.drop }
+        guard !parent.starts(with: path) else { throw DiskError.recursiveMove }
+        guard Array(path.dropLast()) != parent else { return }
+        let folder = try checked(parent)
+        guard try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else { throw DiskError.drop }
+        let target = try checked(parent + [name])
+        guard !fm.fileExists(atPath: target.path) else { throw CocoaError(.fileWriteFileExists) }
+        try fm.moveItem(at: checked(path), to: target)
     }
 
     func rename(_ path: [String], to name: String) throws {

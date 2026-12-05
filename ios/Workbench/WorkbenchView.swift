@@ -1,5 +1,87 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import UIKit
+
+// Keep provider access inside the drop callback; stage temporary files
+// before their provider revokes access, then apply the batch on the main actor.
+private enum ExplorerDropItem {
+    case copy(URL)
+    case move([String])
+
+    static let internalType = "dev.kipd0.workbench.entry"
+
+    static func provider(for path: [String]) -> NSItemProvider {
+        let provider = NSItemProvider()
+        provider.suggestedName = path.last
+        provider.registerDataRepresentation(forTypeIdentifier: internalType, visibility: .ownProcess) { completion in
+            do { completion(try JSONEncoder().encode(path), nil) }
+            catch { completion(nil, error) }
+            return nil
+        }
+        return provider
+    }
+
+    static func load(_ provider: NSItemProvider, completion: @escaping (Result<Self, Error>) -> Void) {
+        if provider.hasItemConformingToTypeIdentifier(internalType) {
+            provider.loadDataRepresentation(forTypeIdentifier: internalType) { data, error in
+                completion(Result {
+                    guard let data else { throw error ?? DiskError.drop }
+                    return .move(try JSONDecoder().decode([String].self, from: data))
+                })
+            }
+            return
+        }
+
+        func loadRepresentation() {
+            let identifiers = provider.registeredTypeIdentifiers
+            let type = identifiers.first { UTType($0)?.conforms(to: .directory) == true }
+                ?? identifiers.first { UTType($0)?.conforms(to: .data) == true && $0 != UTType.fileURL.identifier }
+                ?? identifiers.first { UTType($0)?.conforms(to: .item) == true && $0 != UTType.fileURL.identifier }
+            guard let type else { completion(.failure(DiskError.drop)); return }
+            provider.loadInPlaceFileRepresentation(forTypeIdentifier: type) { url, inPlace, error in
+                if let url {
+                    completion(Result { .copy(try ProjectDisk.stageDrop(url, suggestedName: inPlace ? nil : provider.suggestedName)) })
+                } else {
+                    // Some file providers only implement a copied representation.
+                    provider.loadFileRepresentation(forTypeIdentifier: type) { copiedURL, copyError in
+                        completion(Result {
+                            guard let copiedURL else { throw copyError ?? error ?? DiskError.drop }
+                            return .copy(try ProjectDisk.stageDrop(copiedURL, suggestedName: provider.suggestedName))
+                        })
+                    }
+                }
+            }
+        }
+
+        // Files can offer a security-scoped file URL, including whole folders.
+        // Use it when accessible, otherwise request the provider's file representation.
+        if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                let url = (item as? URL)
+                    ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
+                    ?? (item as? String).flatMap { URL(string: $0) }
+                if let url, let staged = try? ProjectDisk.stageDrop(url) {
+                    completion(.success(.copy(staged)))
+                } else { loadRepresentation() }
+            }
+        } else { loadRepresentation() }
+    }
+}
+
+private final class ExplorerDropBatch {
+    private let lock = NSLock()
+    private var results: [Int: Result<ExplorerDropItem, Error>] = [:]
+    func append(_ result: Result<ExplorerDropItem, Error>, at index: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        results[index] = result
+    }
+    func ordered() -> [Result<ExplorerDropItem, Error>] {
+        lock.lock()
+        defer { lock.unlock() }
+        return results.keys.sorted().compactMap { results[$0] }
+    }
+}
 
 private enum Naming {
     case create([String], Bool), rename([String])
@@ -220,6 +302,7 @@ struct WorkbenchView: View {
     @State private var naming: Naming?
     @State private var name = ""
     @State private var selection: Entry?
+    @State private var dropTarget: [String]?
     @State private var managedProject: Entry?
     @State private var deletion: Entry?
     @State private var discarding = false
@@ -1187,6 +1270,62 @@ struct WorkbenchView: View {
         }
     }
 
+    private var explorerDropTypes: [String] {
+        [ExplorerDropItem.internalType, UTType.fileURL.identifier, UTType.folder.identifier, UTType.item.identifier]
+    }
+
+    private func dropHighlight(_ path: [String]) -> Binding<Bool> {
+        Binding(get: { dropTarget == path }, set: { active in
+            if active { dropTarget = path }
+            else if dropTarget == path { dropTarget = nil }
+        })
+    }
+
+    private func acceptExplorerDrop(_ providers: [NSItemProvider], into parent: [String]) -> Bool {
+        guard !providers.isEmpty, !model.busy, parent.first == model.project else { return false }
+        dropTarget = nil
+        model.busy = true
+        let batch = ExplorerDropBatch()
+        let group = DispatchGroup()
+        for (index, provider) in providers.enumerated() {
+            group.enter()
+            ExplorerDropItem.load(provider) { result in
+                batch.append(result, at: index)
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) {
+            Task { @MainActor in
+                defer { model.busy = false }
+                var errors: [String] = []
+                for result in batch.ordered() {
+                    do {
+                        switch try result.get() {
+                        case let .copy(staged):
+                            defer { try? FileManager.default.removeItem(at: staged.deletingLastPathComponent()) }
+                            try await model.importDrop(staged, into: parent)
+                        case let .move(path):
+                            try await model.moveEntry(path, into: parent)
+                            if previewPath?.starts(with: path) == true { closePreview() }
+                            if selection?.path.starts(with: path) == true { selection = nil }
+                        }
+                    } catch { errors.append(error.localizedDescription) }
+                }
+                if !errors.isEmpty { model.error = errors.joined(separator: "\n") }
+            }
+        }
+        return true
+    }
+
+    @ViewBuilder
+    private func explorerDropRow<V: View>(_ row: V, entry: Entry) -> some View {
+        if entry.folder {
+            row.onDrop(of: explorerDropTypes, isTargeted: dropHighlight(entry.path)) {
+                acceptExplorerDrop($0, into: entry.path)
+            }
+        } else { row }
+    }
+
     private func explorer(_ project: String) -> some View {
         let selected = selection.flatMap { $0.path.first == project ? $0 : nil }
         let parent = selected.map { $0.folder ? $0.path : Array($0.path.dropLast()) } ?? [project]
@@ -1199,7 +1338,6 @@ struct WorkbenchView: View {
                     .accessibilityIdentifier("explorer.newFile")
                 Menu {
                     Button("New Folder") { prompt(.create(parent, true)) }
-                    Button("Select Project Root") { selection = nil }
                     if let selected { management(selected) }
                 } label: {
                     Image(systemName: "ellipsis").frame(width: 44, height: 44)
@@ -1217,7 +1355,11 @@ struct WorkbenchView: View {
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .padding(.leading, 13)
                     .contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityLabel("Select project root")
+                }.buttonStyle(.plain).accessibilityLabel("Project root")
+                    .background(dropTarget == [project] ? palette.accent.opacity(0.25) : .clear, in: RoundedRectangle(cornerRadius: 4))
+                    .onDrop(of: explorerDropTypes, isTargeted: dropHighlight([project])) {
+                        acceptExplorerDrop($0, into: [project])
+                    }
                 chromeIcon("New Folder", "folder.badge.plus") { prompt(.create(parent, true)) }
             }
             ScrollView {
@@ -1226,7 +1368,7 @@ struct WorkbenchView: View {
                         let highlighted = (selected?.path ?? previewPath ?? model.file) == entry.path
                         let marker = gitMarkers[entry.path.dropFirst().joined(separator: "/")]
                         let kind = language(entry.name)
-                        Button {
+                        let row = Button {
                             if entry.folder {
                                 model.run { try await model.expand(entry.path); selection = entry }
                             } else if PreviewKind.opensFromExplorer(entry.name) {
@@ -1262,7 +1404,7 @@ struct WorkbenchView: View {
                             .padding(.leading, CGFloat(min(5, entry.path.count - 2)) * 10)
                             .padding(.horizontal, 8)
                             .frame(minHeight: 32)
-                            .background(highlighted ? palette.selection : .clear, in: RoundedRectangle(cornerRadius: 4))
+                            .background(dropTarget == entry.path ? palette.accent.opacity(0.25) : highlighted ? palette.selection : .clear, in: RoundedRectangle(cornerRadius: 4))
                             .frame(minHeight: 44).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -1271,6 +1413,8 @@ struct WorkbenchView: View {
                             marker.map { "Git status " + gitMarker($0) } ?? "")
                         .accessibilityAddTraits(highlighted ? .isSelected : [])
                         .contextMenu { management(entry) }
+                        .onDrag { ExplorerDropItem.provider(for: entry.path) }
+                        explorerDropRow(row, entry: entry)
                     }
                 }.padding(.horizontal, 4)
             }

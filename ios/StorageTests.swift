@@ -82,6 +82,32 @@ struct StorageTests {
         let versions = try await reopened.history(file)
         guard let latest = versions.first, try await reopened.version(latest, path: file) == external
         else { throw Failed(message: "Previous revision unavailable") }
+        // Import a file and a recursive folder without overwriting existing files.
+        let incoming = temporary.appendingPathComponent("Incoming")
+        let nested = incoming.appendingPathComponent("Nested")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        try Data("dropped text".utf8).write(to: nested.appendingPathComponent("text.txt"))
+        let stagedFolder = try ProjectDisk.stageDrop(incoming)
+        defer { try? FileManager.default.removeItem(at: stagedFolder.deletingLastPathComponent()) }
+        try await disk.importDrop(stagedFolder, into: folder)
+        guard try await disk.read(folder + ["Incoming", "Nested", "text.txt"]) == "dropped text" else {
+            throw Failed(message: "Recursive folder drop")
+        }
+        try await expectFailure { try await disk.importDrop(stagedFolder, into: folder) }
+        let stagedFile = try ProjectDisk.stageDrop(nested.appendingPathComponent("text.txt"))
+        defer { try? FileManager.default.removeItem(at: stagedFile.deletingLastPathComponent()) }
+        try await disk.importDrop(stagedFile, into: project)
+        try await disk.moveEntry(project + ["text.txt"], into: folder)
+        guard try await disk.read(folder + ["text.txt"]) == "dropped text",
+              !FileManager.default.fileExists(atPath: projectURL.appendingPathComponent("text.txt").path),
+              FileManager.default.fileExists(atPath: nested.appendingPathComponent("text.txt").path) else {
+            throw Failed(message: "Copy or internal move")
+        }
+        try await expectFailure { try await disk.moveEntry(folder, into: folder + ["Incoming"]) }
+        try await expectFailure { try await disk.importDrop(stagedFile, into: folder) }
+        try FileManager.default.createSymbolicLink(at: incoming.appendingPathComponent("bad-link"), withDestinationURL: temporary)
+        try await expectFailure { _ = try ProjectDisk.stageDrop(incoming) }
+
         try await disk.rename(folder, to: "Code")
         guard try await disk.read(project + ["Code", "main.swift"]) == content else { throw Failed(message: "Rename") }
         try await disk.delete(project)

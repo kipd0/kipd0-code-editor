@@ -444,6 +444,30 @@ final class Workspace: ObservableObject {
         }
     }
 
+    func importDrop(_ staged: URL, into parent: [String]) async throws {
+        guard project == parent.first else { throw DiskError.drop }
+        try await disk.importDrop(staged, into: parent)
+        guard project == parent.first else { return }
+        tree[parent] = try await disk.entries(parent)
+        workingTreeChanges.send(())
+    }
+
+    func moveEntry(_ path: [String], into parent: [String]) async throws {
+        guard project == path.first, project == parent.first else { throw DiskError.drop }
+        let oldParent = Array(path.dropLast())
+        guard oldParent != parent else { return }
+        let affected = tabs.filter { $0.starts(with: path) }
+        try requireSaved(affected)
+        try await disk.moveEntry(path, into: parent)
+        // A saved editor can be reopened at its new path; never discard dirty buffers.
+        for tab in affected { try await closeTab(tab) }
+        tree = tree.filter { !$0.key.starts(with: path) }
+        tree[oldParent] = try await disk.entries(oldParent)
+        tree[parent] = try await disk.entries(parent)
+        previewChanges.send(path)
+        workingTreeChanges.send(())
+    }
+
     func change(_ path: [String], newName: String?) async throws {
         if let newName { try await disk.rename(path, to: newName) }
         else { try await disk.delete(path) }
