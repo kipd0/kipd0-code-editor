@@ -16,6 +16,11 @@ import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
     private lateinit var web: WebView
+    private lateinit var rootLayout: android.widget.LinearLayout
+    private var previewPane: android.widget.LinearLayout? = null
+    private var previewView: WebView? = null
+    private var previewSplit = false
+    @Volatile private var previewBuffers: Map<String,String> = emptyMap()
     private val backend = TermuxBackend()
     private val shells = ConcurrentHashMap<String, ChannelShell>()
     private val lock = Any()
@@ -45,7 +50,11 @@ class MainActivity : Activity() {
         }
         web.webChromeClient = WebChromeClient()
         web.addJavascriptInterface(Bridge(), "Native")
-        setContentView(web)
+        rootLayout = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            addView(web,android.widget.LinearLayout.LayoutParams(-1,-1))
+        }
+        setContentView(rootLayout)
         web.loadUrl("file:///android_asset/workbench.html")
     }
 
@@ -101,19 +110,73 @@ class MainActivity : Activity() {
             shells[id]?.setPtySize(cols.coerceIn(2,500),rows.coerceIn(2,300),0,0)
         }
         @JavascriptInterface fun closeShell(id: String) { shells.remove(id)?.disconnect() }
-        @JavascriptInterface fun preview(path: String): String = result {
+        @JavascriptInterface fun preview(path: String,buffers: String): String = result {
             synchronized(lock) { backend.read(path) }
+            previewBuffers = decodeBuffers(buffers)
             runOnUiThread { if (!isDestroyed) showPreview(path) }; true
         }
+        @JavascriptInterface fun updatePreview(buffers:String) { try { previewBuffers=decodeBuffers(buffers) } catch (_:Exception) {} }
+        @JavascriptInterface fun copyText(text:String) { runOnUiThread {
+            (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("kipd0",text))
+        } }
+        @JavascriptInterface fun pasteTerminal(id:String) { runOnUiThread {
+            val clip=(getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).primaryClip
+            val text=if(clip!=null && clip.itemCount>0) clip.getItemAt(0).coerceToText(this@MainActivity).toString() else ""
+            emit("paste",id,text)
+        } }
     }
 
+    private fun decodeBuffers(json:String):Map<String,String> {
+        require(json.length<=12*1024*1024)
+        val obj=JSONObject(json)
+        return obj.keys().asSequence().associateWith { obj.getString(it) }
+    }
+    private fun closePreview() {
+        val pane=previewPane ?: return
+        rootLayout.removeView(pane)
+        previewView?.stopLoading();previewView?.destroy()
+        previewView=null;previewPane=null;previewBuffers=emptyMap()
+        web.visibility=android.view.View.VISIBLE
+        rootLayout.orientation=android.widget.LinearLayout.VERTICAL
+        web.layoutParams=android.widget.LinearLayout.LayoutParams(-1,-1)
+    }
+    private fun layoutPreview() {
+        val pane=previewPane ?: return
+        val wide=resources.configuration.screenWidthDp>=700
+        rootLayout.orientation=if(previewSplit&&wide)android.widget.LinearLayout.HORIZONTAL else android.widget.LinearLayout.VERTICAL
+        web.visibility=if(previewSplit)android.view.View.VISIBLE else android.view.View.GONE
+        if(previewSplit&&wide) {
+            web.layoutParams=android.widget.LinearLayout.LayoutParams(0,-1,1f)
+            pane.layoutParams=android.widget.LinearLayout.LayoutParams(0,-1,1f)
+        } else {
+            web.layoutParams=android.widget.LinearLayout.LayoutParams(-1,0,1f)
+            pane.layoutParams=android.widget.LinearLayout.LayoutParams(-1,0,if(previewSplit)1f else 2f)
+        }
+    }
     private fun showPreview(path: String) {
+        val snapshot=previewBuffers
+        closePreview()
+        previewBuffers=snapshot
         val project = path.substringBefore("/")
-        val dialog = Dialog(this,android.R.style.Theme_Material_NoActionBar)
         val preview = WebView(this)
+        val pane=android.widget.LinearLayout(this).apply { orientation=android.widget.LinearLayout.VERTICAL }
+        val toolbar=android.widget.HorizontalScrollView(this)
+        val actions=android.widget.LinearLayout(this)
+        val console=android.widget.TextView(this).apply { setTextIsSelectable(true); setPadding(12,8,12,8) }
+        val scroll=android.widget.ScrollView(this).apply { addView(console); visibility=android.view.View.GONE }
+        val logs=ArrayDeque<String>()
         preview.settings.javaScriptEnabled = true
         preview.settings.allowFileAccess = false
         preview.settings.allowContentAccess = false
+        preview.webChromeClient=object:WebChromeClient() {
+            override fun onConsoleMessage(message:ConsoleMessage):Boolean {
+                logs.addLast(message.messageLevel().name+": "+message.message().take(2000)+" ("+message.lineNumber()+")")
+                while(logs.size>200)logs.removeFirst()
+                console.text=logs.joinToString("\n")
+                scroll.post { scroll.fullScroll(android.view.View.FOCUS_DOWN) }
+                return true
+            }
+        }
         preview.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean =
                 req.url.scheme != "https" || req.url.host != "preview.invalid"
@@ -123,7 +186,8 @@ class MainActivity : Activity() {
                     require(url.scheme == "https" && url.host == "preview.invalid")
                     val target = url.pathSegments.joinToString("/")
                     require(target.substringBefore("/") == project)
-                    val bytes = synchronized(lock) { backend.bytes(target,8*1024*1024) }
+                    require(url.pathSegments.all { it.isNotEmpty() && it!="." && it!=".." && !it.contains('/') })
+                    val bytes = previewBuffers[target]?.toByteArray(Charsets.UTF_8) ?: synchronized(lock) { backend.bytes(target,8*1024*1024) }
                     val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(target.substringAfterLast('.').lowercase()) ?: "application/octet-stream"
                     return WebResourceResponse(mime,if (mime.startsWith("text/") || mime.contains("javascript") || mime.contains("json")) "UTF-8" else null,ByteArrayInputStream(bytes))
                 } catch (_: Exception) {
@@ -131,19 +195,30 @@ class MainActivity : Activity() {
                 }
             }
         }
-        val layout = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.VERTICAL }
-        val toolbar = android.widget.LinearLayout(this)
-        toolbar.addView(android.widget.Button(this).apply { text = "Close Preview"; setOnClickListener { dialog.dismiss() } })
-        toolbar.addView(android.widget.Button(this).apply { text = "Refresh"; setOnClickListener { preview.reload() } })
-        layout.addView(toolbar)
-        layout.addView(preview,android.widget.LinearLayout.LayoutParams(-1,0,1f))
-        dialog.setContentView(layout)
-        dialog.setOnDismissListener { preview.destroy() }
-        dialog.show()
+        fun action(title:String,fn:()->Unit)=android.widget.Button(this).apply { text=title;setOnClickListener { fn() } }
+        actions.addView(action("Close") { closePreview() })
+        actions.addView(action("Refresh") { preview.reload() })
+        actions.addView(action("Split / Fullscreen") { previewSplit=!previewSplit;layoutPreview() })
+        actions.addView(action("Console") { scroll.visibility=if(scroll.visibility==android.view.View.GONE)android.view.View.VISIBLE else android.view.View.GONE })
+        actions.addView(action("Clear logs") { logs.clear();console.text="" })
+        toolbar.addView(actions);pane.addView(toolbar)
+        pane.addView(preview,android.widget.LinearLayout.LayoutParams(-1,0,1f))
+        pane.addView(scroll,android.widget.LinearLayout.LayoutParams(-1,180))
+        previewView=preview;previewPane=pane;previewSplit=resources.configuration.screenWidthDp>=700
+        rootLayout.addView(pane);layoutPreview()
         preview.loadUrl("https://preview.invalid/" + path.split("/").joinToString("/") { android.net.Uri.encode(it) })
+    }
+    override fun onConfigurationChanged(newConfig:android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        layoutPreview()
+    }
+    @Deprecated("Legacy back button handling")
+    override fun onBackPressed() {
+        if(previewPane!=null)closePreview() else super.onBackPressed()
     }
 
     override fun onDestroy() {
+        closePreview()
         shells.values.forEach { it.disconnect() }; shells.clear()
         backend.close()
         web.removeJavascriptInterface("Native"); web.destroy()
