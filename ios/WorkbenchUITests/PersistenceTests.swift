@@ -16,21 +16,23 @@ final class PersistenceTests: XCTestCase {
         field.typeText("Terminal-" + UUID().uuidString.prefix(8))
         app.alerts.buttons["Apply"].tap()
         XCTAssertTrue(projects.waitForExistence(timeout: 15))
-        let terminal = app.buttons["Terminal"].firstMatch
+        let terminal = app.textFields["terminal.local.input"].firstMatch
         if !terminal.isHittable {
             let development = app.buttons["Development Tools"].firstMatch
             XCTAssertTrue(development.waitForExistence(timeout: 10))
             development.tap()
         }
         XCTAssertTrue(terminal.waitForExistence(timeout: 10), app.debugDescription)
-        terminal.tap()
         let expand = app.buttons["Fullscreen Terminal"].firstMatch
         let exit = app.buttons["Exit Fullscreen Terminal"].firstMatch
         XCTAssertTrue(expand.waitForExistence(timeout: 10), app.debugDescription)
         expand.tap()
         XCTAssertTrue(exit.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertFalse(projects.exists)
-        XCTAssertTrue(app.buttons["Terminal session"].firstMatch.exists)
+        XCTAssertTrue(terminal.isHittable)
+        terminal.tap()
+        terminal.typeText("help\n")
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "pwd")).firstMatch.waitForExistence(timeout: 5))
         exit.tap()
         XCTAssertTrue(projects.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(expand.waitForExistence(timeout: 10), app.debugDescription)

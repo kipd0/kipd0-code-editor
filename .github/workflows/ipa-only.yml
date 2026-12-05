@@ -28,8 +28,6 @@ jobs:
       - uses: actions/checkout@v4
       - name: Prepare pinned libgit2 for physical devices
         run: scripts/prepare-git.sh iphoneos
-      - name: Prepare pinned SSH transport for the device
-        run: scripts/prepare-ssh.sh iphoneos
       - name: Archive unsigned device app
         run: |
           set -euo pipefail

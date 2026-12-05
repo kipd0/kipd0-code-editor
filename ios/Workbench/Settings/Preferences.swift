@@ -2,7 +2,6 @@ import SwiftUI
 
 struct Preferences: View {
     @ObservedObject var workspace: Workspace
-    private let openConnections: (() -> Void)?
     @AppStorage("codingSymbols") var symbols = "{ ( [ : ="
     @AppStorage(WorkbenchTheme.appearanceKey) private var appearance = WorkbenchTheme.inherited
     @AppStorage("fontSize") var size = 15.0
@@ -10,9 +9,8 @@ struct Preferences: View {
     @Environment(\.dismiss) var dismiss
     @Environment(\.workbenchPalette) private var palette
 
-    init(workspace: Workspace, openConnections: (() -> Void)? = nil) {
+    init(workspace: Workspace) {
         self.workspace = workspace
-        self.openConnections = openConnections
     }
 
     private var appearanceSelection: Binding<String> {
@@ -72,23 +70,6 @@ struct Preferences: View {
                     .padding(.vertical, 4)
                 } header: {
                     settingsHeading("Editor")
-                }
-                .workbenchRow()
-
-                Section {
-                    if workspace.project != nil, let openConnections {
-                        Button {
-                            openConnections()
-                            dismiss()
-                        } label: {
-                            WorkbenchScreenRow(title: "Servers and build profiles", symbol: "server.rack")
-                        }
-                    } else {
-                        Text("Open a project to manage its servers and build profiles.")
-                            .foregroundStyle(palette.secondary)
-                    }
-                } header: {
-                    settingsHeading("Connections & Build")
                 }
                 .workbenchRow()
 

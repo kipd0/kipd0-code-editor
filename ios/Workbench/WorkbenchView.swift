@@ -27,9 +27,6 @@ private enum WorkbenchActivity: String, CaseIterable {
     }
 }
 
-private enum WorkbenchDockTab: String, CaseIterable {
-    case problems = "Problems", terminal = "Terminal", build = "Build Output", sync = "Sync"
-}
 
 private enum ToolbarSearchMode: String {
     case files = "Search project files", commands = "Filter commands"
@@ -182,9 +179,7 @@ struct WorkbenchView: View {
     @State private var importing = false
     @State private var gitSelection: GitSelection?
     @State private var github = false
-    @State private var servers = false
-    @State private var rustTools = false
-    @StateObject private var terminals = WorkbenchTerminals()
+    @State private var console = LocalCommandSession()
     @AppStorage(WorkbenchLayout.dockRatioKey) private var dockRatio = Double(WorkbenchLayout.defaultDockRatio)
     @AppStorage(WorkbenchLayout.dockPlacementKey) private var dockPlacement = PanePlacement.bottom
     @AppStorage(WorkbenchLayout.sideDockRatioKey) private var sideDockRatio = Double(WorkbenchLayout.defaultSideDockRatio)
@@ -193,16 +188,9 @@ struct WorkbenchView: View {
     @AppStorage(WorkbenchLayout.bottomSplitRatioKey) private var bottomSplitRatio = Double(WorkbenchLayout.defaultSplitRatio)
     @GestureState private var splitDrag: CGFloat = 0
     @State private var terminalFullscreen = false
-    @AppStorage("workbench.dockTab") private var dockTab = WorkbenchDockTab.terminal
     @AppStorage("workbench.dockVisibility") private var dockVisibility = ""
     @GestureState private var dockDrag: CGFloat = 0
-    @State private var configuredServers: [Server] = []
-    @State private var selectedServer: Server?
-    @State private var remotePanelID = UUID()
-    @State private var buildLocations: [BuildLocation] = []
-    @State private var syncStatus: String?
     @State private var settings = false
-    @State private var openServersAfterSettings = false
     @AppStorage("workbench.zenMode") private var zenMode = false
     @ScaledMetric(relativeTo: .caption2) private var statusHeight: CGFloat = 26
     @AppStorage(WorkbenchLayout.navigatorWidthKey) private var explorerWidth = Double(WorkbenchLayout.defaultNavigatorWidth)
@@ -219,8 +207,6 @@ struct WorkbenchView: View {
     @State private var editingSource: [String]?
     @State private var visibleSplit: PanePlacement?
     @State private var editorActions: [[String]: SourceEditor.ActionState] = [:]
-    @State private var rustSetup = false
-    @State private var manageAfterRustSetup = false
     private struct Cursor: Equatable {
         let path: [String]
         let line: Int
@@ -361,18 +347,10 @@ struct WorkbenchView: View {
         .background { palette.editor.ignoresSafeArea() }
         .foregroundStyle(palette.primary)
         .task { model.run { try await model.start() } }
-        .onChange(of: model.project) { project in
+        .onChange(of: model.project) { _ in
             terminalFullscreen = false
             closeToolbarSearch()
-            rustSetup = false
-            terminals.activate(project)
-            if let project {
-                let data = UserDefaults.standard.data(forKey: WorkbenchServerProfiles.key(project)) ?? Data()
-                updateServerProfiles(WorkbenchServerProfiles.decode(data), project: project)
-            } else {
-                configuredServers = []
-                updateServer(nil)
-            }
+            console = LocalCommandSession()
             closePreview()
             navigator = .explorer
             gitInitialized = nil
@@ -389,17 +367,13 @@ struct WorkbenchView: View {
         .onReceive(model.workingTreeChanges) { gitRefresh += 1 }
         .onChange(of: phase) { phase in
             if phase == .active {
-                model.analysis.enterForeground()
                 gitRefresh += 1
                 if model.project != nil && !model.busy {
                     model.run {
-                        do { try await model.refreshOpenFiles() }
-                        catch { model.analysis.resumeIfRequested(afterRefresh: false); throw error }
-                        model.analysis.resumeIfRequested()
+                        try await model.refreshOpenFiles()
                     }
-                } else { model.analysis.resumeIfRequested(afterRefresh: false) }
+                }
             } else {
-                model.analysis.suspend()
                 if !flushingDrafts {
                     flushingDrafts = true
                     Task { await model.flushDrafts(); flushingDrafts = false }
@@ -417,38 +391,10 @@ struct WorkbenchView: View {
             editingSource = nil
         }
         .onChange(of: model.tabs) { tabs in editorActions = editorActions.filter { tabs.contains($0.key) } }
-        .sheet(isPresented: $rustTools) {
-            AnalysisPanel(analysis: model.analysis, reconnectServer: selectedServer)
-        }
-        .sheet(isPresented: $rustSetup, onDismiss: {
-            if manageAfterRustSetup {
-                manageAfterRustSetup = false
-                servers = model.project != nil
-            }
-        }) { rustSetupSheet }
         .sheet(isPresented: $github) { GitHubDashboard(workspace: model) }
         .sheet(item: $gitSelection) { GitPanel(workspace: model, selection: $0) }
-        .sheet(isPresented: $servers) {
-            if let project = model.project {
-                ServerManager(project: project, workspace: model, canOpenTerminal: terminals.canOpen,
-                              openTerminal: { server, secret in
-                    terminals.activate(project)
-                    terminals.open(server, secret: secret)
-                    revealDock(.terminal)
-                    servers = false
-                }) {
-                    revealEditor()
-                    servers = false
-                }
-            }
-        }
-        .sheet(isPresented: $settings, onDismiss: {
-            if openServersAfterSettings {
-                openServersAfterSettings = false
-                servers = model.project != nil
-            }
-        }) {
-            Preferences(workspace: model, openConnections: { openServersAfterSettings = true })
+        .sheet(isPresented: $settings) {
+            Preferences(workspace: model)
         }
         .sheet(isPresented: Binding(get: { searchMode != nil }, set: { if !$0 { searchMode = nil } })) {
             searchPanel
@@ -557,7 +503,6 @@ struct WorkbenchView: View {
                         Spacer(minLength: 6)
                     }
                     if model.busy { ProgressView().controlSize(.small).padding(.horizontal, 5) }
-                    if wide { connectionControl }
                     else { compactDevelopmentButton }
                     chromeIcon("Command Palette", "command") { beginSearch("Command Palette") }
                         .keyboardShortcut("p", modifiers: [.command, .shift])
@@ -577,48 +522,10 @@ struct WorkbenchView: View {
         .background { palette.toolbar.ignoresSafeArea(edges: .top) }
     }
 
-    private var connectionControl: some View {
-        Menu {
-            serverChoices
-            if configuredServers.isEmpty {
-                Text("Add a profile in Development Tools → Servers.")
-            }
-        } label: {
-            let label = selectedServer?.label
-            let connected = selectedServer != nil && terminals.connectedServer == selectedServer
-            HStack(spacing: 6) {
-                Image(systemName: connected ? "circle.fill" : "circle")
-                    .font(.system(size: 7, weight: .semibold))
-                    .foregroundStyle(connected ? palette.success : palette.secondary)
-                Text(label ?? "Servers").font(.caption).lineLimit(1)
-            }
-            .padding(.horizontal, 8).frame(minWidth: 44, maxWidth: 105, minHeight: 44)
-            .contentShape(Rectangle())
-            .accessibilityLabel("Workspace server")
-            .accessibilityValue((label ?? "No server selected") + (connected ? ", SSH terminal connected" : ""))
-        }
-        .foregroundStyle(palette.secondary)
-    }
-
-    @ViewBuilder
-    private var serverChoices: some View {
-        if !configuredServers.isEmpty {
-            Section("Workspace SSH server") {
-                ForEach(configuredServers) { server in
-                    Button {
-                        selectServer(server)
-                    } label: {
-                        Label(server.label, systemImage: selectedServer == server ? "checkmark.circle.fill" : "server.rack")
-                    }
-                }
-            }
-        }
-    }
-
     private var compactDevelopmentButton: some View {
         chromeIcon("Development Tools", "terminal") {
             if dockIsOpen(wide: false) && !compactExplorer && !previewExplorer { hideDock() }
-            else { revealDock(dockTab) }
+            else { revealDock() }
         }
             .accessibilityValue(dockIsOpen(wide: false) ? "Shown" : "Hidden")
     }
@@ -632,7 +539,6 @@ struct WorkbenchView: View {
                 Button("GitHub") { github = true }
                 Button("Settings") { settings = true }
             }
-            Button("Rust language tools") { rustTools = true }
             Button("Enter Zen Mode") { zenMode = true }
         } label: {
             Image(systemName: "ellipsis").font(.system(size: 18, weight: .semibold))
@@ -678,7 +584,7 @@ struct WorkbenchView: View {
                     case .search: beginSearch("Project Search")
                     case .git: showSourceControl(wide: wide && !navigatorDrawer)
                     case .development:
-                        if dockOpen { hideDock() } else { revealDock(dockTab) }
+                        if dockOpen { hideDock() } else { revealDock() }
                     case .github: github = true
                     case .settings: settings = true
                     }
@@ -789,7 +695,7 @@ struct WorkbenchView: View {
                     .padding(.trailing, side ? extent + handle : 0)
                     .padding(.bottom, bottom ? extent + handle : 0)
                     .overlay(alignment: side ? .trailing : .bottom) {
-                        developmentDock(project, visible: dockOpen, width: side ? extent : workspaceWidth, wide: wide)
+                        developmentDock(project, visible: dockOpen, wide: wide)
                             .frame(width: side ? extent : workspaceWidth, height: bottom ? extent : height)
                             .clipped()
                             .modifier(PaneVisibility(visible: dockOpen))
@@ -821,52 +727,15 @@ struct WorkbenchView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background {
-            WorkbenchServerProfiles(project: project, update: { profiles in
-                updateServerProfiles(profiles, project: project)
-            }).id(project)
-        }
     }
 
-    private func updateServerProfiles(_ profiles: [Server], project: String) {
-        guard model.project == project else { return }
-        terminals.activate(project)
-        terminals.reconcile(profiles)
-        if configuredServers != profiles { configuredServers = profiles }
-        let preferred = UserDefaults.standard.string(forKey: serverSelectionKey(project))
-        if let preferred {
-            updateServer(profiles.first { $0.id.uuidString == preferred })
-        } else {
-            updateServer(profiles.first)
-        }
-    }
-
-    private func serverSelectionKey(_ project: String) -> String {
-        "workbench.server." + project
-    }
-
-    private func selectServer(_ server: Server) {
-        guard let project = model.project, configuredServers.contains(server) else { return }
-        UserDefaults.standard.set(server.id.uuidString, forKey: serverSelectionKey(project))
-        updateServer(server)
-    }
-
-    private func updateServer(_ server: Server?) {
-        guard selectedServer != server else { return }
-        remotePanelID = UUID()
-        selectedServer = server
-        buildLocations = []
-        syncStatus = nil
-    }
 
     private func dockIsOpen(wide: Bool) -> Bool {
         dockVisibility == "shown" || (dockVisibility.isEmpty && wide)
     }
 
-    private func revealDock(_ tab: WorkbenchDockTab) {
-        if tab != .terminal { terminalFullscreen = false }
-        if dockTab != tab || editingSource != nil { dismissKeyboard() }
-        dockTab = tab
+    private func revealDock() {
+        if editingSource != nil { dismissKeyboard() }
         dockVisibility = "shown"
         compactExplorer = false
         previewExplorer = false
@@ -878,81 +747,22 @@ struct WorkbenchView: View {
         dockVisibility = "hidden"
     }
 
-    private func revealEditor() {
-        compactExplorer = false
-        previewExplorer = false
-        if previewPath != nil { closePreview() }
-        hideDock()
-    }
-
-    private func selectDockTab(_ tab: WorkbenchDockTab) {
-        if tab != .terminal { terminalFullscreen = false }
-        if dockTab != tab { dismissKeyboard() }
-        dockTab = tab
-    }
-
-    private func developmentDock(_ project: String, visible: Bool, width: CGFloat, wide: Bool) -> some View {
-        let inlineTerminalControls = width >= 615 && dockTab == .terminal
+    private func developmentDock(_ project: String, visible: Bool, wide: Bool) -> some View {
         return VStack(spacing: 0) {
-            dockHeader(inlineTerminalControls: inlineTerminalControls, wide: wide)
+            dockHeader(wide: wide)
             divider
-            ZStack {
-                if dockTab == .terminal && visible {
-                    TerminalDock(workspace: model, project: project, terminals: terminals, servers: configuredServers,
-                                 showsControls: !inlineTerminalControls) { servers = true }
-                }
-                if dockTab == .problems && visible {
-                    AnalysisPanel(analysis: model.analysis, embedded: true, buildLocations: buildLocations,
-                                  openBuildLocation: openBuildLocation, showEditor: revealEditor,
-                                  setupAnalysis: openRustSetup, reconnectServer: selectedServer)
-                }
-                remotePanels(project, visible: visible)
+            if visible {
+                LocalConsoleContent(workspace: model, project: project, console: console)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(palette.terminal)
     }
 
-    private func dockHeader(inlineTerminalControls: Bool, wide: Bool) -> some View {
+    private func dockHeader(wide: Bool) -> some View {
         HStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 0) {
-                        ForEach(WorkbenchDockTab.allCases, id: \.self) { tab in
-                            Button { selectDockTab(tab) } label: {
-                                Text(tab.rawValue.uppercased())
-                                    .font(.caption2.weight(dockTab == tab ? .bold : .medium))
-                                    .foregroundStyle(dockTab == tab ? palette.primary : palette.secondary)
-                                    .padding(.horizontal, 11)
-                                    .frame(minHeight: 44)
-                                    .contentShape(Rectangle())
-                                    .overlay(alignment: .bottom) {
-                                        if dockTab == tab { Rectangle().fill(palette.accent).frame(height: 2) }
-                                    }
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(tab.rawValue)
-                            .accessibilityAddTraits(dockTab == tab ? .isSelected : [])
-                            .id(tab)
-                        }
-                    }
-                }
-                .onAppear { proxy.scrollTo(dockTab) }
-                .onChange(of: dockTab) { proxy.scrollTo($0) }
-            }
-            if inlineTerminalControls {
-                TerminalDockControls(terminals: terminals, servers: configuredServers) { servers = true }
-                    .frame(maxWidth: 260)
-            }
-            Menu {
-                serverChoices
-                Button("Manage Servers…") { servers = true }
-            } label: {
-                Image(systemName: "server.rack")
-                    .frame(width: 44, height: 44).contentShape(Rectangle()).foregroundStyle(palette.secondary)
-            }
-            .accessibilityLabel("Servers")
-            .help("Select or manage servers")
+            Text("Terminal").font(.caption.bold()).padding(.horizontal, 11)
+            Spacer()
             if wide && !terminalFullscreen {
                 Menu {
                     Button { dockPlacement = .right } label: {
@@ -973,11 +783,9 @@ struct WorkbenchView: View {
                     terminalFullscreen = false
                 }
             } else {
-                if dockTab == .terminal {
-                    chromeIcon("Fullscreen Terminal", "arrow.up.left.and.arrow.down.right") {
-                        closeToolbarSearch()
-                        terminalFullscreen = true
-                    }
+                chromeIcon("Fullscreen Terminal", "arrow.up.left.and.arrow.down.right") {
+                    closeToolbarSearch()
+                    terminalFullscreen = true
                 }
                 chromeIcon("Hide Panel", "xmark", action: hideDock)
             }
@@ -1017,53 +825,6 @@ struct WorkbenchView: View {
         guard available > 0 else { return 0 }
         if placement == .right { return WorkbenchLayout.sideDockWidth(extent / available, availableWidth: available) }
         return WorkbenchLayout.dockHeight(extent / available, availableHeight: available)
-    }
-
-    @ViewBuilder
-    private func remotePanels(_ project: String, visible: Bool) -> some View {
-        if let server = selectedServer {
-            let id = remotePanelID
-            ZStack {
-                SyncPanel(workspace: model, project: project, server: server, secret: .constant(""),
-                          builds: true, embedded: true,
-                          onSyncStatus: { state in
-                    guard model.project == project, remotePanelID == id else { return }
-                    syncStatus = state
-                }, onBuildLocations: { locations in
-                    guard model.project == project, remotePanelID == id else { return }
-                    buildLocations = locations
-                }, openBuildLocation: openBuildLocation, showEditor: revealEditor)
-                .modifier(PaneVisibility(visible: visible && dockTab == .build))
-                SyncPanel(workspace: model, project: project, server: server, secret: .constant(""),
-                          embedded: true, onSyncStatus: { state in
-                    guard model.project == project, remotePanelID == id else { return }
-                    syncStatus = state
-                })
-                .modifier(PaneVisibility(visible: visible && dockTab == .sync))
-            }
-            .id(id)
-        } else if visible && (dockTab == .build || dockTab == .sync) {
-            VStack(spacing: 4) {
-                Text("Choose an SSH server for this workspace.").foregroundStyle(palette.secondary)
-                Menu("Choose Server…") {
-                    serverChoices
-                    Button("Manage Servers…") { servers = true }
-                }.frame(minHeight: 44)
-            }.font(.subheadline)
-        }
-    }
-
-    private func openBuildLocation(_ location: BuildLocation) {
-        guard let project = model.project, SyncPolicy.validPath(location.path) else { return }
-        let path = [project] + location.path.components(separatedBy: "/")
-        switchFile(to: path) {
-            try await model.load(path)
-            let range = try location.selection(in: model.text as NSString)
-            editorCommand("Unfold")
-            model.select(path, range: range)
-            selection = nil
-            revealEditor()
-        }
     }
 
     private func explorerDivider(width: CGFloat) -> some View {
@@ -1166,15 +927,7 @@ struct WorkbenchView: View {
                     if let gitBranch {
                         Label(gitBranch, systemImage: WorkbenchActivity.git.icon).lineLimit(1)
                     }
-                    if let syncStatus {
-                        Label(syncStatus, systemImage: "arrow.triangle.2.circlepath")
-                    }
-                    if !buildLocations.isEmpty {
-                        Label(String(buildLocations.count), systemImage: "hammer")
-                            .accessibilityLabel("\(buildLocations.count) build diagnostic locations")
-                    }
                     Spacer(minLength: 0)
-                    WorkbenchAnalysisStatus(analysis: model.analysis)
                     if let file = model.file, let buffer = model.buffers[file] {
                         if let cursor, cursor.path == file, !buffer.large {
                             Text("Ln \(cursor.line), Col \(cursor.column)")
@@ -1875,42 +1628,6 @@ struct WorkbenchView: View {
             } catch { searchError = error.localizedDescription }
         }
     }
-    private func openRustSetup() {
-        dismissKeyboard()
-        rustSetup = true
-    }
-
-    private var rustSetupSheet: some View {
-        NavigationStack {
-            Group {
-                if let server = selectedServer {
-                    AnalysisSetup(server: server, secret: "", workspace: model, analysis: model.analysis,
-                                  configureServer: openServerConfigurationFromRust) {
-                        revealEditor()
-                        rustSetup = false
-                    }
-                    .id(server.id)
-                } else {
-                    List {
-                        Section("Choose a server for Rust analysis") {
-                            ForEach(configuredServers) { server in
-                                Button(server.label) { selectServer(server) }.disabled(server.shell == "PowerShell")
-                            }
-                            Button("Manage Servers…", action: openServerConfigurationFromRust)
-                        }
-                    }
-                    .workbenchList()
-                    .navigationTitle("Remote Rust analysis")
-                }
-            }
-            .toolbar { Button("Done") { rustSetup = false } }
-        }
-    }
-
-    private func openServerConfigurationFromRust() {
-        manageAfterRustSetup = true
-        rustSetup = false
-    }
 
     private func focusedCommand(_ command: String, for path: [String]?) {
         guard let path = path ?? model.file else { return }
@@ -1953,12 +1670,6 @@ struct WorkbenchView: View {
                          }, onActions: { actions in
                              if editorActions[path] != actions { editorActions[path] = actions }
                          }).id(path)
-            if primary && path.last?.hasSuffix(".rs") == true {
-                AnalysisBar(analysis: model.analysis, canStart: buffer?.large == false, server: selectedServer) {
-                    dismissKeyboard()
-                    rustTools = true
-                } setup: { openRustSetup() }
-            }
             if !completion.1.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
@@ -2263,51 +1974,5 @@ private struct PaneVisibility: ViewModifier {
 
     func body(content: Content) -> some View {
         content.opacity(visible ? 1 : 0).allowsHitTesting(visible).accessibilityHidden(!visible)
-    }
-}
-
-private struct WorkbenchServerProfiles: View {
-    @AppStorage private var data: Data
-    let update: ([Server]) -> Void
-
-    init(project: String, update: @escaping ([Server]) -> Void) {
-        _data = AppStorage(wrappedValue: Data(), Self.key(project))
-        self.update = update
-    }
-
-    var body: some View {
-        Color.clear
-            .accessibilityHidden(true)
-            .onAppear { update(Self.decode(data)) }
-            .onChange(of: data) { update(Self.decode($0)) }
-    }
-
-    static func key(_ project: String) -> String { "servers.v1." + project }
-
-    static func decode(_ data: Data) -> [Server] {
-        (try? JSONDecoder().decode([Server].self, from: data)) ?? []
-    }
-}
-
-private struct WorkbenchAnalysisStatus: View {
-    @ObservedObject var analysis: RustAnalysis
-    @Environment(\.workbenchPalette) private var palette
-
-    var body: some View {
-        if let items = analysis.diagnosticItems {
-            let errors = items.filter { $0.severity == .error }.count
-            let warnings = items.filter { $0.severity == .warning }.count
-            Label(String(errors), systemImage: "xmark.circle").foregroundStyle(errors > 0 ? palette.error : palette.secondary)
-                .accessibilityLabel("\(errors) Rust errors")
-            Label(String(warnings), systemImage: "exclamationmark.triangle")
-                .foregroundStyle(warnings > 0 ? palette.warning : palette.secondary)
-                .accessibilityLabel("\(warnings) Rust warnings")
-        }
-        if analysis.active {
-            Label(analysis.ready ? "Rust Analyzer" : "Starting Rust Analyzer",
-                  systemImage: analysis.ready ? "circle.fill" : "circle")
-                .foregroundStyle(analysis.ready ? palette.success : palette.secondary)
-                .accessibilityValue(analysis.ready ? "Connected" : "Connecting")
-        }
     }
 }

@@ -262,3 +262,35 @@ actor GitService {
         if save { try login.store() } else { try login.forget() }
     }
 }
+
+struct DeviceKeychainItem {
+    let service: String
+    let account: String
+    private var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: service, kSecAttrAccount as String: account]
+    }
+    func read() throws -> Data? {
+        var q = query
+        q[kSecReturnData as String] = true
+        var value: CFTypeRef?
+        let rc = SecItemCopyMatching(q as CFDictionary, &value)
+        if rc == errSecItemNotFound { return nil }
+        guard rc == errSecSuccess, let data = value as? Data else { throw GitFailure("Keychain unavailable.") }
+        return data
+    }
+    func store(_ data: Data) throws {
+        var q = query
+        q[kSecValueData as String] = data
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        var rc = SecItemAdd(q as CFDictionary, nil)
+        if rc == errSecDuplicateItem {
+            rc = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        }
+        guard rc == errSecSuccess else { throw GitFailure("Could not save Keychain item.") }
+    }
+    func remove() throws {
+        let rc = SecItemDelete(query as CFDictionary)
+        guard [errSecSuccess, errSecItemNotFound].contains(rc) else { throw GitFailure("Could not remove saved credential.") }
+    }
+}

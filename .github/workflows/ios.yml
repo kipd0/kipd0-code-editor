@@ -3,14 +3,12 @@ on:
   push:
     paths:
       - 'ios/**'
-      - 'server/**'
-      - 'protocol/**'
       - '.github/workflows/ios.yml'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  openssh:
+  contracts:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -19,46 +17,6 @@ jobs:
         run: ios/GitHubTests/test.sh
       - name: Test the preview console
         run: node ios/PreviewTests/console.cjs
-      - name: Test pinned SSH transport and batch synchronization against disposable OpenSSH
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y openssh-server libssl-dev python3-paramiko
-          sudo mkdir -p /run/sshd
-          cd "$RUNNER_TEMP"
-          rev=a312b43325e3383c865a87bb1d26cb52e3292641
-          curl -fsSL --retry 3 "https://codeload.github.com/libssh2/libssh2/tar.gz/$rev" -o ssh.tgz
-          echo "2501e79b036b7fa50ac1f43d0151398049770fc5696d12bc8e4e293e082c545d  ssh.tgz" | sha256sum -c -
-          tar xzf ssh.tgz
-          patch -d "libssh2-$rev" -p1 < "$GITHUB_WORKSPACE/ios/scripts/ssh-exit-status.patch"
-          cmake -S "libssh2-$rev" -B build -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/sdk" -DCRYPTO_BACKEND=OpenSSL -DBUILD_EXAMPLES=OFF -DBUILD_TESTING=OFF
-          cmake --build build --parallel 4 --target install
-          export C_INCLUDE_PATH="$RUNNER_TEMP/sdk/include" LIBRARY_PATH="$RUNNER_TEMP/sdk/lib" LD_LIBRARY_PATH="$RUNNER_TEMP/sdk/lib"
-          swiftc --version
-          "$GITHUB_WORKSPACE/ios/SyncTests/test.sh"
-      - name: Test remote Rust language services with rust-analyzer over OpenSSH
-        run: |
-          set -euo pipefail
-          export C_INCLUDE_PATH="$RUNNER_TEMP/sdk/include" LIBRARY_PATH="$RUNNER_TEMP/sdk/lib" LD_LIBRARY_PATH="$RUNNER_TEMP/sdk/lib"
-          rustup component add rust-analyzer rust-src
-          ios/LanguageTests/test.sh
-      - name: Test helper reconnection and package Linux x86_64 executable
-        working-directory: server
-        run: |
-          set -euo pipefail
-          BUILD_TEST_RUSTC="$(rustup which rustc)" python3 test.py
-          cargo build --release --locked
-          cp THIRD-PARTY-NOTICES.txt target/release/
-          cd target/release
-          sha256sum kipd0-helper > SHA256SUMS
-      - uses: actions/upload-artifact@v4
-        with:
-          name: kipd0-helper-linux-x86_64-${{ github.sha }}
-          path: |
-            server/target/release/kipd0-helper
-            server/target/release/SHA256SUMS
-            server/target/release/THIRD-PARTY-NOTICES.txt
-          if-no-files-found: error
   foundation:
     runs-on: macos-15
     timeout-minutes: 40
@@ -92,8 +50,6 @@ jobs:
         run: |
           xcrun swiftc Preview/PreviewResource.swift PreviewTests/Resources.swift -o "$RUNNER_TEMP/preview-tests"
           "$RUNNER_TEMP/preview-tests"
-      - name: Prepare pinned SSH transport
-        run: scripts/prepare-ssh.sh iphoneos iphonesimulator
       - name: Test on iPad
         run: |
           set -euo pipefail

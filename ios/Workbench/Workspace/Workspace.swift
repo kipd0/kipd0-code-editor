@@ -6,17 +6,12 @@ final class Workspace: ObservableObject {
     private let disk = ProjectDisk(documents: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0])
     @Published var projects: [Entry] = []
     @Published var recent = UserDefaults.standard.stringArray(forKey: "recent") ?? []
-    let analysis = RustAnalysis()
-    @Published var project: String? {
-        didSet { if project != oldValue { analysis.reset() } }
-    }
+    @Published var project: String?
     @Published private(set) var tree: [[String]: [Entry]] = [:] {
         didSet { rebuildVisibleEntries() }
     }
     private(set) var visibleEntries: [Entry] = []
-    @Published var file: [String]? {
-        didSet { if file != oldValue { analysis.focus(file) } }
-    }
+    @Published var file: [String]?
     struct Buffer {
         var text: String
         var baseline: String
@@ -92,8 +87,7 @@ final class Workspace: ObservableObject {
     private func rescheduleAutosaves() {
         for path in tabs where buffers[path]?.dirty == true { scheduleAutosave(path) }
     }
-    private func changed(_ path: [String], suggest: Bool = false) {
-        analysis.edited(path, suggest:suggest)
+    private func changed(_ path: [String]) {
         if let filename = path.last, PreviewKind(filename: filename) != nil || PreviewResource.mimeType(filename) != nil {
             previewChanges.send(path)
         }
@@ -174,7 +168,7 @@ final class Workspace: ObservableObject {
         buffer.large = large
         if let range { buffer.selection = range; remember(path, range) }
         buffers[path] = buffer
-        changed(path, suggest:true)
+        changed(path)
     }
     func select(_ path: [String], range: NSRange, native: Bool = false) {
         guard var buffer = buffers[path], buffer.selection != range else { return }
@@ -205,7 +199,6 @@ final class Workspace: ObservableObject {
         try requireSaved([path])
         autosaves.removeValue(forKey: path)?.cancel()
         journals.removeValue(forKey: path)?.task.cancel()
-        analysis.closed(path)
         buffers.removeValue(forKey: path)
         tabs.removeAll { $0 == path }
         if secondary == path { secondary = nil }
@@ -231,7 +224,6 @@ final class Workspace: ObservableObject {
         }
         objectWillChange.send()
         buffers[path] = Buffer(text: value, baseline: value, revision: (buffers[path]?.revision ?? 0) + 1)
-        analysis.edited(path)
         previewChanges.send(path)
     }
     func history(_ path: [String]) async throws -> [URL] { try await disk.history(path) }
@@ -250,7 +242,6 @@ final class Workspace: ObservableObject {
             refreshed.selection = NSRange(location: min(latest.selection.location, saved.utf16.count), length: 0)
             objectWillChange.send()
             buffers[path] = refreshed
-            analysis.edited(path)
             previewChanges.send(path)
         }
     }
@@ -288,16 +279,6 @@ final class Workspace: ObservableObject {
         persistTabs()
     }
 
-    func syncProjectURL(_ name: String, requiresSaved: Bool = true) async throws -> URL {
-        guard project == name, !requiresSaved || !anyDirty else { throw GitFailure("Save the open project before syncing.") }
-        return try await disk.localProjectURL(name)
-    }
-
-    func uploadEntries(_ path: [String]) async throws -> [Entry] {
-        guard let project, path.first == project else { throw DiskError.name }
-        return try await disk.entries(path)
-    }
-
     func previewBytes(_ path: [String]) async throws -> Data {
         guard path.first == project else { throw PreviewError.path }
         let data = try await disk.previewBytes(path)
@@ -309,11 +290,6 @@ final class Workspace: ObservableObject {
         guard project != nil, project == self.project else { return [:] }
         return buffers.filter { $0.value.dirty && $0.key.last.flatMap(PreviewResource.mimeType) != nil }
             .mapValues(\.text)
-    }
-
-    func uploadBytes(_ path: [String]) async throws -> Data {
-        guard let project, path.first == project else { throw DiskError.name }
-        return try await disk.transferBytes(path, limit: Int(WS_MAX_FILE))
     }
 
     func localCommand(_ command: String, project name: String) async throws -> String {
@@ -481,7 +457,6 @@ final class Workspace: ObservableObject {
         else { try await disk.delete(path) }
         let removed = tabs.filter { $0.starts(with: path) }
         for tab in removed {
-            analysis.closed(tab)
             buffers.removeValue(forKey: tab)
         }
         tabs.removeAll { $0.starts(with: path) }

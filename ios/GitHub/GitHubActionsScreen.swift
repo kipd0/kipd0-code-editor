@@ -24,7 +24,7 @@ struct GitHubActionsScreen: View {
                     GitHubRunsScreen(api: api, repo: repo, workflow: nil)
                 } label: { WorkbenchScreenRow(title: "Recent Runs", symbol: "clock.arrow.circlepath") }
             } footer: {
-                Text("Actions builds the committed branch or tag on GitHub. For uncommitted local files, use Remote Builds over SSH.")
+                Text("Actions builds the committed branch or tag on GitHub.")
             }.workbenchRow()
         }
         .workbenchList()
@@ -313,4 +313,15 @@ private struct GitHubArtifactScreen: View {
             }
         })
     }
+}
+
+private struct ExportFile: FileDocument {
+    static let readableContentTypes = [UTType.data, .zip]
+    let data: Data
+    init(_ data: Data) { self.data = data }
+    init(configuration: ReadConfiguration) throws {
+        guard let content = configuration.file.regularFileContents else { throw CocoaError(.fileReadUnknown) }
+        data = content
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: data) }
 }
