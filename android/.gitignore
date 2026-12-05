@@ -2,3 +2,5 @@
 **/build/
 node_modules/
 local.properties
+test-results/
+playwright-report/

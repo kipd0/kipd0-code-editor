@@ -18,8 +18,9 @@ internal class DocumentTransfer(private val resolver: ContentResolver, private v
         } ?: error("Document is unavailable.")
 
     private fun childPath(parent: String, name: String): String {
-        require(name.isNotBlank() && name != "." && name != ".." && !name.startsWith(".kipd0-") &&
-            name.none { it in "/\\*?[]" || it.isISOControl() }) { "Unsupported document name." }
+        require(isProjectComponent(name) && name.isNotBlank() && !name.startsWith(".kipd0-")) {
+            "Unsupported document name."
+        }
         return if (parent.isEmpty()) name else "$parent/$name"
     }
 

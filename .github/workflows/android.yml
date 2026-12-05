@@ -23,9 +23,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
-      - run: npm install --prefix android --ignore-scripts --no-audit --no-fund
+      - run: npm ci --prefix android --ignore-scripts --no-audit --no-fund
       - run: node --check android/app/src/main/assets/workbench.js
-      - run: gradle -p android :app:assembleDebug --stacktrace
+      - run: npx playwright install --with-deps chromium
+        working-directory: android
+      - run: npx playwright test --workers=1
+        working-directory: android
+      - run: gradle -p android :app:assembleDebug :app:testDebugUnitTest :app:lintDebug --stacktrace
       - uses: actions/upload-artifact@v4
         with:
           name: kipd0-android

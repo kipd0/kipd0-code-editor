@@ -76,6 +76,11 @@ class MainActivity : Activity() {
             allowUniversalAccessFromFileURLs = false
         }
         web.webViewClient = object : WebViewClient() {
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                rootLayout.removeView(view)
+                recreate()
+                return true
+            }
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = true
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 if (request.url.scheme == "file" && request.url.path?.startsWith("/android_asset/") == true) return null
@@ -268,11 +273,19 @@ class MainActivity : Activity() {
         }
         private fun closeShell(id: String) { shells.remove(id)?.disconnect() }
         private fun preview(path: String,buffers: String): String = result {
-            synchronized(lock) { backend.read(path) }
+            synchronized(lock) { backend.checkPreview(path) }
             previewBuffers = decodeBuffers(buffers)
             runOnUiThread { if (!isDestroyed) showPreview(path) }; true
         }
-        @JavascriptInterface fun updatePreview(buffers:String) { try { previewBuffers=decodeBuffers(buffers) } catch (_:Exception) {} }
+        @JavascriptInterface fun updatePreview(buffers: String) {
+            try {
+                val updated = decodeBuffers(buffers)
+                if (previewBuffers == updated) return
+                previewBuffers = updated
+                runOnUiThread { previewView?.reload() }
+            } catch (_: Exception) {}
+        }
+        @JavascriptInterface fun dismissPreview() = runOnUiThread { closePreview() }
         @JavascriptInterface fun copyText(text:String) { runOnUiThread {
             (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("kipd0",text))
         } }
@@ -288,6 +301,14 @@ class MainActivity : Activity() {
         val obj=JSONObject(json)
         return obj.keys().asSequence().associateWith { obj.getString(it) }
     }
+    private fun previewPath(url: Uri, project: String): String? {
+        if (url.scheme != "https" || url.host != "preview.invalid" || url.port != -1 || url.userInfo != null) return null
+        val segments = url.pathSegments
+        if (segments.firstOrNull() != project || segments.any { !isProjectComponent(it) || it.startsWith('.') }) return null
+        return (if (url.encodedPath?.endsWith("/") == true) segments + "index.html" else segments)
+            .takeIf { it.size > 1 }?.joinToString("/")
+    }
+
     private fun closePreview() {
         val pane=previewPane ?: return
         rootLayout.removeView(pane)
@@ -341,15 +362,16 @@ class MainActivity : Activity() {
         }
         preview.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean =
-                req.url.scheme != "https" || req.url.host != "preview.invalid"
+                previewPath(req.url, project) == null
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                closePreview()
+                return true
+            }
             override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse {
                 val url = req.url
                 try {
-                    require(req.method == "GET" && url.scheme == "https" && url.host == "preview.invalid" && url.port == -1)
-                    val target = url.pathSegments.joinToString("/")
-                    require(target.substringBefore("/") == project)
-                    require(url.pathSegments.all { it.isNotEmpty() && it!="." && it!=".." && !it.contains('/') })
-                    require(url.pathSegments.drop(1).none { it.startsWith(".kipd0-") || it == ".git" })
+                    require(req.method == "GET")
+                    val target = previewPath(url, project) ?: error("Invalid preview resource")
                     val bytes = previewBuffers[target]?.toByteArray(Charsets.UTF_8) ?: synchronized(lock) { backend.bytes(target,8*1024*1024) }
                     val extension = target.substringAfterLast('.', "").lowercase()
                     val mime = when (extension) {
@@ -456,7 +478,7 @@ internal class TermuxBackend {
         require(c.lstat(root).let { it.isDir && !it.isLink }) { "Projects root is unavailable." }
         if (path.isEmpty()) return root
         val parts = path.split('/')
-        require(parts.all { it.isNotEmpty() && it != "." && it != ".." && it.none { ch -> ch in "\\\\*?[]" || ch == '\u0000' } }) { "Invalid path" }
+        require(parts.all(::isProjectComponent)) { "Invalid path" }
         var result = root
         for ((index,part) in parts.withIndex()) {
             result += "/" + part
@@ -467,13 +489,15 @@ internal class TermuxBackend {
     }
     fun list(path: String): JSONArray {
         val items=channel().ls(absolute(path)).filterIsInstance<ChannelSftp.LsEntry>()
-        return JSONArray().apply { items.filter { it.filename != "." && it.filename != ".." && !it.attrs.isLink }.sortedWith(compareBy<ChannelSftp.LsEntry>({ !it.attrs.isDir },{ it.filename.lowercase() })).forEach {
+        return JSONArray().apply { items.filter { isProjectComponent(it.filename) && (it.attrs.isDir || it.attrs.isReg) }.sortedWith(compareBy<ChannelSftp.LsEntry>({ !it.attrs.isDir },{ it.filename.lowercase() })).forEach {
             put(JSONObject().put("name",it.filename).put("folder",it.attrs.isDir))
         } }
     }
     fun bytes(path: String, limit: Int): ByteArray {
         val location=absolute(path); val c=channel()
-        require(c.stat(location).size <= limit) { "File exceeds size limit." }
+        val attributes = c.lstat(location)
+        require(attributes.isReg) { "Only regular files can be read." }
+        require(attributes.size <= limit) { "File exceeds size limit." }
         return c.get(location).use { input ->
             val output=ByteArrayOutputStream()
             val buffer=ByteArray(8192)
@@ -481,6 +505,11 @@ internal class TermuxBackend {
             output.toByteArray()
         }
     }
+    fun checkPreview(path: String) {
+        val attributes = channel().lstat(absolute(path))
+        require(attributes.isReg && attributes.size <= 8 * 1024 * 1024) { "Preview requires a regular file of up to 8 MiB." }
+    }
+
     fun read(path: String): String {
         val bytes=bytes(path,2*1024*1024)
         require(!bytes.contains(0.toByte())) { "Binary files cannot be edited." }
@@ -517,10 +546,11 @@ internal class TermuxBackend {
         require(from.isNotEmpty() && to.isNotEmpty() && from != to && !to.startsWith(from+"/"))
         val c=channel()
         val source=absolute(from); val dest=absolute(to,true)
+        val temporary = dest.substringBeforeLast('/') + "/.kipd0-import-" + java.util.UUID.randomUUID()
         try { c.lstat(dest); error("Destination exists.") } catch(e:SftpException) { if(e.id!=ChannelSftp.SSH_FX_NO_SUCH_FILE) throw e }
         fun copyEntry(a:String,b:String) {
             val attrs=c.lstat(a)
-            require(!attrs.isLink) { "Symbolic links cannot be copied." }
+            require(attrs.isDir || attrs.isReg) { "Only regular files and directories can be copied." }
             if(attrs.isDir) {
                 c.mkdir(b)
                 for(item in c.ls(a).filterIsInstance<ChannelSftp.LsEntry>()) {
@@ -535,7 +565,12 @@ internal class TermuxBackend {
             }
             c.chmod(attrs.permissions and 511,b)
         }
-        copyEntry(source,dest)
+        try {
+            copyEntry(source, temporary)
+            rename(temporary.removePrefix("$root/"), to)
+        } finally {
+            cleanupTransfer(temporary.removePrefix("$root/"))
+        }
         return true
     }
     fun upload(path: String, input: java.io.InputStream) {
@@ -543,7 +578,10 @@ internal class TermuxBackend {
     }
 
     fun download(path: String, output: java.io.OutputStream) {
-        channel().get(absolute(path), output)
+        val location = absolute(path)
+        val channel = channel()
+        require(channel.lstat(location).isReg) { "Only regular files can be exported." }
+        channel.get(location, output)
     }
 
     fun cleanupTransfer(path: String) {
@@ -602,17 +640,19 @@ internal class TermuxBackend {
         removeEntry(absolute(path)); return true
     }
 
-    private fun removeEntry(p: String) {
+    private fun removeEntry(path: String) {
         val c = channel()
-            val attrs=c.lstat(p)
-            if(attrs.isDir && !attrs.isLink) {
-                for(item in c.ls(p).filterIsInstance<ChannelSftp.LsEntry>()) {
-                    if(item.filename=="." || item.filename=="..")continue
-                    require(item.filename.none { ch -> ch in "\\*?[]" || ch == '\u0000' }) { "Unsupported filename." }
-                    removeEntry(p+"/"+item.filename)
-                }
-                c.rmdir(p)
-            } else c.rm(p)
+        val attrs = c.lstat(path)
+        if (!attrs.isDir || attrs.isLink) {
+            c.rm(path)
+            return
+        }
+        for (item in c.ls(path).filterIsInstance<ChannelSftp.LsEntry>()) {
+            if (item.filename == "." || item.filename == "..") continue
+            require(isProjectComponent(item.filename)) { "Unsupported filename." }
+            removeEntry("$path/${item.filename}")
+        }
+        c.rmdir(path)
     }
     fun quotePath(path: String): String = "'" + absolute(path).replace("'","'\\''") + "'"
     fun shell(cols:Int,rows:Int): ChannelShell {

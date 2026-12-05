@@ -39,3 +39,11 @@ body.has-project #toolbarSettings,body:not(.has-project) #editorControls{display
  #workspace.side #dock{width:var(--side-dock);height:auto}
  #editors:not(.vertical):has(#secondary:not([hidden])){flex-direction:row}
 }
+
+#fileBar{display:flex;align-items:center;min-height:44px;overflow:auto;border-bottom:1px solid var(--separator)}
+#fileBar #breadcrumb{min-width:0;margin-left:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--secondary);font-size:12px}
+#fileBar button{min-width:36px;min-height:42px;color:var(--secondary)}
+#fileBar #save{color:var(--accent)}
+body:not(.zen) #exitZen{display:none}
+#terminals .xterm-screen{touch-action:none}
+#terminalKeys button[aria-pressed="true"]{border-color:var(--accent);color:var(--accent);background:var(--selection)}
