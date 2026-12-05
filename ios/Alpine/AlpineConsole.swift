@@ -3,6 +3,11 @@ import SwiftUI
 import WebKit
 import UIKit
 
+private struct AlpineFailure: LocalizedError {
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
+}
+
 // Guest writers may run on several threads. Keep only one write in flight to
 // WebKit and let the guest tty apply backpressure until xterm acknowledges it.
 private final class TerminalOutput {
@@ -57,7 +62,7 @@ private final class AlpineShell {
     private var sessions: [UUID: Session] = [:]
 
     private func check(_ code: Int32) throws {
-        if code < 0 { throw GitFailure("Alpine returned error \(code).") }
+        if code < 0 { throw AlpineFailure("Alpine returned error \(code).") }
     }
 
     private func boot() throws {
@@ -67,12 +72,12 @@ private final class AlpineShell {
                               appropriateFor: nil, create: true).appendingPathComponent("Alpine")
         if !fm.fileExists(atPath: root.path) {
             guard let archive = Bundle.main.url(forResource: "alpine", withExtension: "rootfs", subdirectory: "Alpine")
-            else { throw GitFailure("The Alpine filesystem is missing.") }
+            else { throw AlpineFailure("The Alpine filesystem is missing.") }
             let staging = root.appendingPathExtension("installing")
             if fm.fileExists(atPath: staging.path) { try fm.removeItem(at: staging) }
             var message = [CChar](repeating: 0, count: 1024)
             guard alpine_import(archive.path, staging.path, &message, message.count) else {
-                throw GitFailure(String(cString: message))
+                throw AlpineFailure(String(cString: message))
             }
             try fm.moveItem(at: staging, to: root)
         }
@@ -145,7 +150,7 @@ private final class AlpineShell {
         let result = alpine_terminal_start(command, environment, 24, 80,
             Unmanaged.passRetained(output).toOpaque(), callbacks, &handle)
         try check(result)
-        guard let handle else { throw GitFailure("Alpine did not return a terminal.") }
+        guard let handle else { throw AlpineFailure("Alpine did not return a terminal.") }
         sessions[owner] = Session(handle: handle, pid: result, onExit: ended)
     }
 
