@@ -67,14 +67,16 @@ class MainActivity : Activity() {
         @JavascriptInterface fun save(path: String, content: String, expected: String): String = result { synchronized(lock) { backend.save(path,content,expected) } }
         @JavascriptInterface fun create(path: String, directory: Boolean): String = result { synchronized(lock) { backend.create(path,directory) } }
         @JavascriptInterface fun rename(from: String,to: String): String = result { synchronized(lock) { backend.rename(from,to) } }
+        @JavascriptInterface fun copy(from: String,to: String): String = result { synchronized(lock) { backend.copy(from,to) } }
+        @JavascriptInterface fun deleteTrash(path: String): String = result { synchronized(lock) { backend.deleteTrash(path) } }
         @JavascriptInterface fun shell(id: String, path: String, cols: Int, rows: Int): String = result {
-            val channel = synchronized(lock) { backend.shell(cols,rows) }
+            val (channel, workingDir) = synchronized(lock) { backend.shell(cols,rows) to backend.quotePath(path) }
             try {
                 val input = channel.inputStream
                 val output = channel.outputStream
                 channel.connect(10000)
                 val old = shells.put(id,channel); old?.disconnect()
-                output.write(("cd -- " + backend.quotePath(path) + "\n").toByteArray()); output.flush()
+                output.write(("cd -- " + workingDir + "\n").toByteArray()); output.flush()
                 thread(name="termux-pty-$id",isDaemon=true) {
                     try {
                         val bytes = ByteArray(8192)
@@ -158,11 +160,12 @@ private class TermuxBackend {
         close()
         require(user.matches(Regex("[A-Za-z0-9_]+"))) { "Enter the result of whoami in Termux." }
         val parts = hostKey.trim().split(Regex("\\s+"))
-        require(parts.size >= 2 && parts[0] == "ssh-ed25519") { "Paste the Termux ssh_host_ed25519_key.pub contents." }
+        require(parts.size >= 2 && parts[0] in setOf("ecdsa-sha2-nistp256", "ssh-ed25519")) { "Paste the Termux ECDSA or Ed25519 host public key." }
         val jsch = JSch()
         jsch.setKnownHosts(ByteArrayInputStream(("[127.0.0.1]:8022 " + parts[0] + " " + parts[1] + "\n").toByteArray()))
         val connection = jsch.getSession(user,"127.0.0.1",8022)
         connection.setConfig("StrictHostKeyChecking","yes")
+        connection.setConfig("server_host_key",parts[0])
         connection.setConfig("PreferredAuthentications","password,keyboard-interactive")
         connection.setPassword(password)
         try {
@@ -182,7 +185,7 @@ private class TermuxBackend {
         val c = channel()
         if (path.isEmpty()) return root
         val parts = path.split('/')
-        require(parts.all { it.isNotEmpty() && it != "." && it != ".." && !it.contains('\\') && !it.contains('\u0000') }) { "Invalid path" }
+        require(parts.all { it.isNotEmpty() && it != "." && it != ".." && it.none { ch -> ch in "\\\\*?[]" || ch == '\u0000' } }) { "Invalid path" }
         var result = root
         for ((index,part) in parts.withIndex()) {
             result += "/" + part
@@ -238,6 +241,47 @@ private class TermuxBackend {
         val c=channel(); val destination=absolute(to,true)
         try { c.lstat(destination); error("Destination exists.") } catch(e:SftpException) { if(e.id!=ChannelSftp.SSH_FX_NO_SUCH_FILE) throw e }
         c.rename(absolute(from),destination); return true
+    }
+    fun copy(from: String,to: String): Boolean {
+        require(from.isNotEmpty() && to.isNotEmpty() && from != to && !to.startsWith(from+"/"))
+        val c=channel()
+        val source=absolute(from); val dest=absolute(to,true)
+        try { c.lstat(dest); error("Destination exists.") } catch(e:SftpException) { if(e.id!=ChannelSftp.SSH_FX_NO_SUCH_FILE) throw e }
+        fun copyEntry(a:String,b:String) {
+            val attrs=c.lstat(a)
+            require(!attrs.isLink) { "Symbolic links cannot be copied." }
+            if(attrs.isDir) {
+                c.mkdir(b)
+                for(item in c.ls(a).filterIsInstance<ChannelSftp.LsEntry>()) {
+                    if(item.filename=="." || item.filename=="..") continue
+                    require(item.filename.none { ch -> ch in "\\*?[]" || ch == '\u0000' }) { "Unsupported filename." }
+                    copyEntry(a+"/"+item.filename,b+"/"+item.filename)
+                }
+            } else {
+                // Use a separate channel for reading, since JSch SFTP is not reentrant.
+                val reader=session!!.openChannel("sftp") as ChannelSftp
+                try { reader.connect(10000); reader.get(a).use { c.put(it,b) } } finally { reader.disconnect() }
+            }
+            c.chmod(attrs.permissions and 511,b)
+        }
+        copyEntry(source,dest)
+        return true
+    }
+    fun deleteTrash(path:String):Boolean {
+        require(path.startsWith(".kipd0-trash/") && path.count { it=='/' }==1)
+        val c=channel()
+        fun removeEntry(p:String) {
+            val attrs=c.lstat(p)
+            if(attrs.isDir && !attrs.isLink) {
+                for(item in c.ls(p).filterIsInstance<ChannelSftp.LsEntry>()) {
+                    if(item.filename=="." || item.filename=="..")continue
+                    require(item.filename.none { ch -> ch in "\\*?[]" || ch == '\u0000' }) { "Unsupported filename." }
+                    removeEntry(p+"/"+item.filename)
+                }
+                c.rmdir(p)
+            } else c.rm(p)
+        }
+        removeEntry(absolute(path));return true
     }
     fun quotePath(path: String): String = "'" + absolute(path).replace("'","'\\''") + "'"
     fun shell(cols:Int,rows:Int): ChannelShell {
