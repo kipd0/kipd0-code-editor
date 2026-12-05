@@ -26,6 +26,9 @@ class MainActivity : Activity() {
     private var previewPane: android.widget.LinearLayout? = null
     private var previewView: WebView? = null
     private var previewSplit = false
+    private var chrome = Color.rgb(32, 35, 43)
+    private var primary = Color.rgb(224, 229, 240)
+    @Volatile private var activityClosing = false
     @Volatile private var previewBuffers: Map<String,String> = emptyMap()
     private val backend = TermuxBackend()
     private val shells = ConcurrentHashMap<String, ChannelShell>()
@@ -68,7 +71,7 @@ class MainActivity : Activity() {
         web.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
-            allowFileAccess = true
+            allowFileAccess = false
             allowContentAccess = false
             @Suppress("DEPRECATION")
             allowFileAccessFromFileURLs = false
@@ -174,7 +177,9 @@ class MainActivity : Activity() {
                 "checkpoint", "journal" -> journalWorker
                 else -> fileWorker
             }
+            if (activityClosing) return
             worker.execute {
+                if (activityClosing && method != "checkpoint") return@execute
                 val response = try {
                     val a = JSONArray(json)
                     fun str(i: Int) = a.getString(i)
@@ -205,6 +210,16 @@ class MainActivity : Activity() {
                 } catch (e: Exception) { result { throw e } }
                 emit("result", id, response)
             }
+        }
+
+        @JavascriptInterface fun setChrome(background: String, foreground: String, light: Boolean) = runOnUiThread {
+            chrome = Color.parseColor(background)
+            primary = Color.parseColor(foreground)
+            window.statusBarColor = chrome
+            window.navigationBarColor = chrome
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility =
+                if (light) android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else 0
         }
 
         @JavascriptInterface fun setDropProject(path: String) { dropProject = path }
@@ -291,7 +306,7 @@ class MainActivity : Activity() {
         } }
         @JavascriptInterface fun pasteTerminal(id:String) { runOnUiThread {
             val clip=(getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).primaryClip
-            val text=if(clip!=null && clip.itemCount>0) clip.getItemAt(0).coerceToText(this@MainActivity).toString() else ""
+            val text=if(clip!=null && clip.itemCount>0) clip.getItemAt(0).text?.toString().orEmpty() else ""
             emit("paste",id,text)
         } }
     }
@@ -339,8 +354,17 @@ class MainActivity : Activity() {
         val preview = WebView(this)
         val pane=android.widget.LinearLayout(this).apply { orientation=android.widget.LinearLayout.VERTICAL }
         val toolbar=android.widget.HorizontalScrollView(this)
-        val actions=android.widget.LinearLayout(this)
-        val console=android.widget.TextView(this).apply { setTextIsSelectable(true); setPadding(12,8,12,8) }
+        val actions=android.widget.LinearLayout(this).apply {
+            setBackgroundColor(chrome)
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        val console=android.widget.TextView(this).apply {
+            setTextIsSelectable(true)
+            setBackgroundColor(chrome)
+            setTextColor(primary)
+            typeface = android.graphics.Typeface.MONOSPACE
+            setPadding(12,8,12,8)
+        }
         val scroll=android.widget.ScrollView(this).apply { addView(console); visibility=android.view.View.GONE }
         val logs=ArrayDeque<String>()
         preview.settings.javaScriptEnabled = true
@@ -396,7 +420,23 @@ class MainActivity : Activity() {
                 }
             }
         }
-        fun action(title:String,fn:()->Unit)=android.widget.Button(this).apply { text=title;setOnClickListener { fn() } }
+        fun action(title: String, fn: () -> Unit) = android.widget.TextView(this).apply {
+            text = title
+            setTextColor(primary)
+            textSize = 14f
+            minHeight = (44 * resources.displayMetrics.density).toInt()
+            val padding = (12 * resources.displayMetrics.density).toInt()
+            setPadding(padding, 0, padding, 0)
+            gravity = android.view.Gravity.CENTER
+            isFocusable = true
+            setOnClickListener { fn() }
+            accessibilityDelegate = object : android.view.View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(view: android.view.View, info: android.view.accessibility.AccessibilityNodeInfo) {
+                    super.onInitializeAccessibilityNodeInfo(view, info)
+                    info.className = android.widget.Button::class.java.name
+                }
+            }
+        }
         actions.addView(action("Close") { closePreview() })
         actions.addView(action("Refresh") { preview.reload() })
         actions.addView(action("Split / Fullscreen") { previewSplit=!previewSplit;layoutPreview() })
@@ -429,10 +469,14 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        activityClosing = true
         closePreview()
-        shells.values.forEach { it.disconnect() }; shells.clear()
         terminalWorker.shutdownNow()
-        fileWorker.execute { synchronized(lock) { backend.close() } }
+        fileWorker.execute {
+            shells.values.forEach { it.disconnect() }
+            shells.clear()
+            synchronized(lock) { backend.close() }
+        }
         fileWorker.shutdown()
         journalWorker.shutdown()
         web.removeJavascriptInterface("Native"); web.destroy()

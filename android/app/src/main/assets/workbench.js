@@ -2,7 +2,7 @@
 const $=id=>document.getElementById(id), el=(tag,text,cls)=>{const x=document.createElement(tag);if(text!=null)x.textContent=text;if(cls)x.className=cls;return x;};
 const btn=(text,fn,cls)=>{const b=el("button",text,cls);b.type="button";b.onclick=fn;return b;};
 const stored=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}}, put=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){status("Local storage full; recovery not updated.")}};
-let cfg={theme:"Graphite",editorTheme:"Match Appearance",font:15,autosave:true,delay:2,keys:"{ ( [ : =",nav:208,dock:30,side:false,vertical:false,split:50,sideDock:36,...stored("settings",{})};
+let cfg={theme:"Graphite",editorTheme:"Match Appearance",font:15,autosave:true,delay:2,keys:"{ ( [ : =",nav:208,dock:30,side:false,vertical:false,split:50,bottomSplit:50,sideDock:36,...stored("settings",{})};
 let project="",connected=false,active="",other="",focusPane=0,expanded=new Set(),docs=new Map(),terminalMap=new Map(),termId="",termCounter=0,clipboard=null,recent=stored("recent",[]);
 let profile="", workspaceEpoch=0, treeRequest=0, openRequest=0, projectChanging=false, holdWorkspace=false, draggedPath="";
 const pending=new Map(), loading=new Map();
@@ -21,8 +21,10 @@ function applySettings(){
  keys.forEach((k,i)=>document.documentElement.style.setProperty("--"+k,"#"+base[i]));
  for(const k of ["editor","primary","gutter","comment","string","keyword","literal","accent","selection"])$("editors").style.setProperty("--"+k,"#"+ed[keys.indexOf(k)]);
  document.documentElement.style.setProperty("--split",cfg.split+"%");
+ document.documentElement.style.setProperty("--bottom-split",cfg.bottomSplit+"%");
  document.documentElement.style.setProperty("--side-dock",cfg.sideDock+"%");
  document.documentElement.style.colorScheme=base[0]==="FFFFFF"?"light":"dark";
+ Native.setChrome("#"+base[1],"#"+base[7],base[0]==="FFFFFF");
  document.documentElement.style.setProperty("--font",cfg.font+"px");document.documentElement.style.setProperty("--nav",cfg.nav+"px");document.documentElement.style.setProperty("--dock",cfg.dock+"%");
  $("workspace").classList.toggle("side",cfg.side);$("editors").classList.toggle("vertical",cfg.vertical);
  $("codingKeys").replaceChildren(...["Tab",...cfg.keys.split(/\s+/).filter(Boolean)].map(k=>btn(k,()=>{const cm=focused();if(!currentPath())return;if(k==="Tab")cm.execCommand("insertSoftTab");else cm.replaceSelections(cm.listSelections().map(()=>k));cm.focus()})));
@@ -64,7 +66,7 @@ async function restoreWorkspace(){
 function name(path){return path.split("/").pop()}
 function parent(path){return path.split("/").slice(0,-1).join("/")}
 function join(p,n){return p?p+"/"+n:n}
-function valid(n){return n&&n!=="."&&n!==".."&&!/[\/\\*?\[\]\x00]/.test(n)}
+function valid(n){return n&&n.trim()&&n!=="."&&n!==".."&&!n.startsWith(".kipd0-")&&!/[\/\\*?\[\]\x00]/.test(n)}
 function requestName(label,initial=""){const n=prompt(label,initial);if(n===null)return null;if(!valid(n))throw Error("Invalid name");return n}
 function choose(title,items){show(title,items.map(([label,fn])=>btn(label,()=>{closeModal();safe(fn)},"choice")),[["Cancel",closeModal]])}
 function show(title,children,actions){$("dialogTitle").textContent=title;$("dialogBody").replaceChildren(...children);$("dialogActions").replaceChildren(...actions.map(([label,fn])=>btn(label,()=>safe(fn))));if(!$("modal").open)$("modal").showModal()}
@@ -81,6 +83,7 @@ function connection(){
   pi.value="";
   try{
    persistWorkspace();
+   for(const p of docs.keys())await discardDraft(p);
    holdWorkspace=true;Native.dismissPreview();
    await closeAllTerminals();
    workspaceEpoch++;connected=false;Native.setDropProject("");
@@ -98,6 +101,7 @@ function clearDocuments(){
 }
 async function switchProject(p){
  Native.dismissPreview();
+ for(const path of docs.keys())await discardDraft(path);
  await closeAllTerminals();
  workspaceEpoch++;clearDocuments();expanded.clear();project=p;Native.setDropProject(p);
  if(p){
@@ -204,27 +208,28 @@ async function flush(paths=[...docs.keys()]){
  }
  return true;
 }
-async function leaving(paths,prepare=async()=>{}){
- const dirty=paths.filter(p=>docs.get(p)?.dirty);
- if(!dirty.length){await prepare();return true}
- return new Promise(resolve=>{
+async function leaving(paths){
+ const buffers=paths.map(p=>docs.get(p)).filter(Boolean);
+ for(const d of buffers)clearTimeout(d.timer);
+ await Promise.allSettled(buffers.map(d=>d.saving).filter(Boolean));
+ const dirty=buffers.filter(d=>d.dirty);
+ if(!dirty.length)return true;
+ const allowed=await new Promise(resolve=>{
   const modal=$("modal");
   function cancelled(){resolve(false)}
   function decide(fn){
    modal.removeEventListener("cancel",cancelled);closeModal();
    safe(fn).then(value=>resolve(value===true));
   }
-  show("Unsaved changes",[el("p",dirty.map(name).join(", "))],[
+  show("Unsaved changes",[el("p",dirty.map(d=>name(d.path)).join(", "))],[
    ["Cancel",()=>decide(()=>false)],
-   ["Discard Changes",()=>decide(async()=>{
-    await prepare();
-    for(const p of dirty)await discardDraft(p);
-    return true;
-   })],
-   ["Save",()=>decide(async()=>{if(!await flush(paths))return false;await prepare();return true})]
+   ["Discard Changes",()=>decide(()=>true)],
+   ["Save",()=>decide(()=>flush(paths))]
   ]);
   modal.addEventListener("cancel",cancelled,{once:true});
  });
+ if(!allowed)buffers.forEach(scheduleSave);
+ return allowed;
 }
 function entryMenu(p,folder){
  const actions=[];
@@ -256,6 +261,7 @@ async function move(p,to){
  }
  active=remap(active);other=remap(other);
  if(project===p){await closeAllTerminals();project=to;Native.setDropProject(project)}
+ recent=recent.map(remap);put("recent",recent);
  expanded=new Set([...expanded].map(remap));
  renderEditors();await renderTree();return true;
 }
@@ -273,7 +279,7 @@ async function remove(p){
  if(!confirm("Move "+p+" to Trash?"))return;
  const paths=affected(p);
  if(!await leaving(paths))return;
- await api("trash",p);
+ try{await api("trash",p)}catch(e){for(const x of paths)if(docs.has(x))scheduleSave(docs.get(x));throw e}
  for(const x of paths)await closeFile(x,true);
  if(project===p)await switchProject("");
  else await renderTree();
@@ -480,6 +486,8 @@ async function searchProject(content){
  }
  i.oninput=()=>{if(!content)void update();else searchId++};
  show(content?"Project Search":"Quick Open",[l,hits],[["Close",closeModal],["Search",update]]);
+ i.onkeydown=e=>{if(e.key==="Enter"&&content){e.preventDefault();void update()}else resultKeys(e,hits)};
+ hits.onkeydown=e=>resultKeys(e,hits);
  i.focus();await walk(project,paths);
  if(!hits.isConnected)return;
  if(!content||i.value)await update();else hits.textContent="";
@@ -530,7 +538,62 @@ async function refreshFromDisk(){
   }
  }finally{refreshing=false}
 }
-function commands(){const cm=focused();const list=[["Quick Open",()=>searchProject(false)],["Project Search",()=>searchProject(true)],["Save",()=>saveFile(currentPath())],["Find in File",()=>cm.execCommand("findPersistent")],["Replace",()=>cm.execCommand("replace")],["Replace All",()=>cm.execCommand("replaceAll")],["Go to Line",()=>cm.execCommand("jumpToLine")],["Undo",()=>cm.undo()],["Redo",()=>cm.redo()],["Toggle Comment",()=>cm.toggleComment()],["Fold / Unfold",()=>cm.foldCode(cm.getCursor())],["Matching Delimiter",()=>{const m=cm.findMatchingBracket(cm.getCursor());if(m?.to)cm.setCursor(m.to)}],["Add Cursor",()=>{const c=cm.getCursor();cm.addSelection({line:Math.min(c.line+1,cm.lastLine()),ch:c.ch})}],["Clear Extra Cursors",()=>cm.setSelection(cm.getCursor())],["Format JSON",()=>cm.setValue(JSON.stringify(JSON.parse(cm.getValue()),null,2))],["Autocomplete",()=>cm.showHint({hint:CodeMirror.hint.anyword})],["Restore Earlier Version",restoreVersion],["Reload from Disk",reload],["Open Preview",()=>preview()],["Split Editor",split],["Toggle Zen Mode",()=>{document.body.classList.toggle("zen");renderTabs();persistWorkspace();resize()}],["Settings",settings]];
+function findReplace(){
+ const p=currentPath(),d=docs.get(p);
+ if(!d)return;
+ const [query,input]=field("Search","search",focused().getSelection());
+ const [replacement,value]=field("Replace with","text","");
+ const message=el("p","");
+ const encoder=new TextEncoder();
+ function apply(replace,all){
+  const needle=input.value, text=value.value;
+  if(!needle){message.textContent="Enter text to find.";return}
+  if(text.includes("\x00")){message.textContent="Replacement contains a null character.";return}
+  const doc=d.doc, source=doc.getValue(), revision=d.revision;
+  const start=all?0:doc.indexFromPos(doc.getCursor("to"));
+  let at=source.indexOf(needle,start);
+  if(at===-1&&!all)at=source.indexOf(needle);
+  if(at===-1){message.textContent="No matches";return}
+  if(all){
+   const width=encoder.encode(source).length;
+   const increment=encoder.encode(text).length-encoder.encode(needle).length;
+   let count=0;
+   while(at!==-1){
+    count++;
+    if(increment>0&&width+count*increment>2*1024*1024){message.textContent="Replacement exceeds the 2 MiB editor limit.";return}
+    at=source.indexOf(needle,at+needle.length);
+   }
+   if(!confirm("Replace "+count+" matches in "+name(p)+"?"))return;
+   if(docs.get(p)!==d||d.revision!==revision)throw Error("Source changed. Review the replacement again.");
+   doc.replaceRange(source.replaceAll(needle,()=>text),{line:0,ch:0},doc.posFromIndex(source.length),"replaceAll");
+  }else{
+   const from=doc.posFromIndex(at), to=doc.posFromIndex(at+needle.length);
+   if(replace){
+    if(encoder.encode(source).length-encoder.encode(needle).length+encoder.encode(text).length>2*1024*1024){
+     message.textContent="Replacement exceeds the 2 MiB editor limit.";return;
+    }
+    doc.replaceRange(text,from,to,"replace");
+   }
+   doc.setSelection(from,replace?doc.posFromIndex(at+text.length):to);
+  }
+  closeModal();focused().focus();
+ }
+ show("Find / Replace",[query,replacement,message],[
+  ["Close",closeModal],["Find Next",()=>apply(false,false)],["Replace Next",()=>apply(true,false)],
+  ["Replace All…",()=>apply(true,true)]
+ ]);
+ input.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();apply(false,false)}};
+ input.select();
+}
+function resultKeys(e,root){
+ const choices=[...root.querySelectorAll(".choice")];
+ if(!choices.length||!["ArrowDown","ArrowUp","Enter"].includes(e.key))return;
+ const current=choices.indexOf(document.activeElement);
+ e.preventDefault();
+ if(e.key==="Enter"){(choices[current]||choices[0]).click();return}
+ choices[Math.max(0,Math.min(choices.length-1,current+(e.key==="ArrowDown"?1:-1)))].focus();
+}
+function commands(){const cm=focused();const list=[["Quick Open",()=>searchProject(false)],["Project Search",()=>searchProject(true)],["Save",()=>saveFile(currentPath())],["Find / Replace",findReplace],["Go to Line",()=>cm.execCommand("jumpToLine")],["Undo",()=>cm.undo()],["Redo",()=>cm.redo()],["Toggle Comment",()=>cm.toggleComment()],["Fold / Unfold",()=>cm.foldCode(cm.getCursor())],["Matching Delimiter",()=>{const m=cm.findMatchingBracket(cm.getCursor());if(m?.to)cm.setCursor(m.to)}],["Add Cursor",()=>{const c=cm.getCursor();cm.addSelection({line:Math.min(c.line+1,cm.lastLine()),ch:c.ch})}],["Clear Extra Cursors",()=>cm.setSelection(cm.getCursor())],["Format JSON",()=>cm.setValue(JSON.stringify(JSON.parse(cm.getValue()),null,2))],["Autocomplete",()=>cm.showHint({hint:CodeMirror.hint.anyword})],["Restore Earlier Version",restoreVersion],["Reload from Disk",reload],["Open Preview",()=>preview()],["Split Editor",split],["Toggle Zen Mode",()=>{document.body.classList.toggle("zen");renderTabs();persistWorkspace();resize()}],["Settings",settings]];
  const [l,i]=field("Filter commands","search","");
  const root=el("div");
  let pins=stored("commandPins",[]);
@@ -550,7 +613,7 @@ function commands(){const cm=focused();const list=[["Quick Open",()=>searchProje
   }));
  }
  i.oninput=update;
- i.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();root.querySelector(".choice")?.click()}};
+ i.onkeydown=e=>resultKeys(e,root);root.onkeydown=e=>{if(e.target.classList.contains("choice"))resultKeys(e,root)};
  update();show("Command Palette",[l,root],[["Close",closeModal]]);i.focus();
 }
 function previewSnapshot(){return JSON.stringify(Object.fromEntries([...docs].filter(([p,d])=>p.startsWith(project+"/")&&d.dirty).map(([p,d])=>[p,d.doc.getValue()])))}
@@ -779,8 +842,10 @@ drag("dockGrip",e=>{
 });
 drag("splitGrip",e=>{
  const r=$("editors").getBoundingClientRect(), vertical=cfg.vertical||innerWidth<620;
- cfg.split=Math.min(80,Math.max(20,100*(vertical?(e.clientY-r.top)/r.height:(e.clientX-r.left)/r.width)));
- document.documentElement.style.setProperty("--split",cfg.split+"%");
+ const key=vertical?"bottomSplit":"split";
+ cfg[key]=Math.min(80,Math.max(20,100*(vertical?(e.clientY-r.top)/r.height:(e.clientX-r.left)/r.width)));
+ document.documentElement.style.setProperty(vertical?"--bottom-split":"--split",cfg[key]+"%");
+ document.documentElement.style.setProperty("--bottom-split",cfg.bottomSplit+"%");
 });
 function toggleExplorer(){
  document.body.classList.remove("zen");renderTabs();$("navigator").hidden=!$("navigator").hidden;
@@ -789,6 +854,7 @@ function toggleExplorer(){
 }
 function workspaceMenu(){choose("Workspace",[
  ["Save",()=>saveFile(currentPath())],["Project Search",()=>searchProject(true)],["Import / Export",transferMenu],["Settings",settings],
+ ...(project?[["Rename Project",async()=>{const n=requestName("Rename project",project);if(n&&n!==project)await move(project,n)}]]:[]),
  [document.body.classList.contains("zen")?"Exit Zen Mode":"Enter Zen Mode",()=>{
   document.body.classList.toggle("zen");renderTabs();persistWorkspace();resize();
  }]
@@ -796,8 +862,7 @@ function workspaceMenu(){choose("Workspace",[
 const actions={projects:projectList,quick:()=>searchProject(false),save:()=>saveFile(currentPath()),
  preview:()=>preview(),undo:()=>focused().undo(),redo:()=>focused().redo(),
  comment:()=>focused().toggleComment(),fileTools:()=>choose("File options",[
-  ["Find / Replace",()=>focused().execCommand("findPersistent")],
-  ["Replace",()=>focused().execCommand("replace")],["Go to Line",()=>focused().execCommand("jumpToLine")],
+  ["Find / Replace",findReplace],["Go to Line",()=>focused().execCommand("jumpToLine")],
   ["Restore Earlier Version",restoreVersion],["Reload from Disk",reload],["Close Tab",()=>closeFile(currentPath())]
  ]),exitZen:()=>{document.body.classList.remove("zen");renderTabs();persistWorkspace();resize()},split,tools:commands,workspaceTools:workspaceMenu,toolbarExplorer:toggleExplorer,toolbarTerminal:()=>actions.dev(),
  explorer:toggleExplorer,search:()=>searchProject(true),dev:()=>$("dock").hidden?openDock():closeDock(),
@@ -822,7 +887,7 @@ document.addEventListener("keydown",e=>{
  const k=e.key.toLowerCase();
  const shortcut=k==="s"?()=>saveFile(currentPath()):k==="p"?()=>e.shiftKey?commands():searchProject(false):
   k==="b"?toggleExplorer:k==="f"&&e.shiftKey?()=>searchProject(true):k==="w"?()=>closeFile(currentPath()):
-  currentPath()?({"f":()=>focused().execCommand("findPersistent"),"l":()=>focused().execCommand("jumpToLine"),
+  currentPath()?({"f":findReplace,"l":()=>focused().execCommand("jumpToLine"),
    "/":()=>focused().toggleComment()})[k]:null;
  if(shortcut){e.preventDefault();e.stopPropagation();void safe(shortcut)}
 },true);

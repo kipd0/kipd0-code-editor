@@ -55,6 +55,7 @@ async function fixture() {
         };
         window.Native = {
             setDropProject() {},
+            setChrome() {},
             dismissPreview() {},
             updatePreview() {},
             acknowledgeOutput() {},
@@ -183,6 +184,31 @@ test("cancel keeps edits, discard clears draft, and folder import uses the proje
     await page.locator("#transfer").click();
     await page.getByRole("button", { name: "Import Folder", exact: true }).click();
     expect(await page.evaluate(() => fixture.picks)).toEqual([["importFolder", "Demo"]]);
+    expect(errors).toEqual([]);
+    await context.close();
+});
+
+test("refreshes clean files and confirms literal replacements without expanding dollar sequences", async () => {
+    const { context, page, errors } = await fixture();
+    await connect(page);
+    await page.locator("#tree").getByRole("button", { name: "Demo", exact: true }).click();
+    await open(page, "a.js");
+    await page.evaluate(() => {
+        cfg.autosave = false;
+        fixture.disk("Demo/a.js", "cat cat\nnext\n");
+    });
+    await page.locator("#refresh").click();
+    await expect.poll(() => page.evaluate(() => focused().lineCount())).toBe(3);
+    await expect.poll(() => page.evaluate(() => focused().getValue())).toBe("cat cat\nnext\n");
+    await page.keyboard.press("Control+f");
+    await page.getByLabel("Search", { exact: true }).fill("cat");
+    await page.getByLabel("Replace with").fill("$&");
+    page.once("dialog", async dialog => {
+        expect(dialog.message()).toBe("Replace 2 matches in a.js?");
+        await dialog.accept();
+    });
+    await page.getByRole("button", { name: "Replace All…" }).click();
+    await expect.poll(() => page.evaluate(() => focused().getValue())).toBe("$& $&\nnext\n");
     expect(errors).toEqual([]);
     await context.close();
 });

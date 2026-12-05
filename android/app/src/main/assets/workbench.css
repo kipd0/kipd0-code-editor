@@ -47,3 +47,6 @@ body.has-project #toolbarSettings,body:not(.has-project) #editorControls{display
 body:not(.zen) #exitZen{display:none}
 #terminals .xterm-screen{touch-action:none}
 #terminalKeys button[aria-pressed="true"]{border-color:var(--accent);color:var(--accent);background:var(--selection)}
+
+#editors.vertical:has(#secondary:not([hidden])) #primary{flex-basis:var(--bottom-split)}
+@media(max-width:619px){#editors:has(#secondary:not([hidden])) #primary{flex-basis:var(--bottom-split)}}
