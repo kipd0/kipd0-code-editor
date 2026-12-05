@@ -5,6 +5,7 @@ import Combine
 final class Workspace: ObservableObject {
     private let disk = ProjectDisk(documents: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0])
     @Published var projects: [Entry] = []
+    @Published private(set) var trashItems: [TrashEntry] = []
     @Published var recent = UserDefaults.standard.stringArray(forKey: "recent") ?? []
     @Published var project: String?
     @Published private(set) var tree: [[String]: [Entry]] = [:] {
@@ -232,6 +233,17 @@ final class Workspace: ObservableObject {
         edit(path, text: try await disk.version(url, path: path))
     }
 
+    func refreshAfterShell(_ name: String) async {
+        for path in Array(tree.keys) where path.first == name {
+            let entries = try? await disk.entries(path)
+            guard project == name else { return }
+            if tree[path] != nil { tree[path] = entries }
+        }
+        guard project == name else { return }
+        try? await refreshOpenFiles()
+        workingTreeChanges.send(())
+    }
+
     func refreshOpenFiles() async throws {
         for path in tabs {
             guard let current = buffers[path], !current.dirty else { continue }
@@ -292,26 +304,7 @@ final class Workspace: ObservableObject {
             .mapValues(\.text)
     }
 
-    func localCommand(_ command: String, project name: String) async throws -> String {
-        guard project == name else { throw GitFailure("Project closed.") }
-        switch command {
-        case "help": return "pwd · ls [folder] · cat <file> · git status · clear\nPaths are relative to the project. Spaces in names are literal."
-        case "pwd": return "/" + (externalNames[name] ?? name)
-        case "git status":
-            guard externalNames[name] == nil else { throw GitFailure("Git requires a local project.") }
-            let snapshot = try await GitService.shared.snapshot(try await gitProjectURL(name))
-            guard snapshot.initialized else { return "No Git repository." }
-            if snapshot.changes.isEmpty { return "Clean working tree." }
-            return snapshot.changes.map { entry in
-                let flags = [(1, "staged"), (2, "working"), (4, "conflict")]
-                return flags.filter { Int(entry.flags) & $0.0 != 0 }.map { $0.1 }.joined(separator: "+") + "  " + entry.path
-            }.joined(separator: "\n")
-        default:
-            return try await disk.fileCommand(command, project: name)
-        }
-    }
-
-    func gitProjectURL(_ name: String) async throws -> URL { try await disk.localProjectURL(name) }
+    func projectURL(_ name: String) async throws -> URL { try await disk.localProjectURL(name) }
 
     func refreshProjects() async throws {
         projects = try await disk.entries([])
@@ -452,9 +445,59 @@ final class Workspace: ObservableObject {
         }
     }
 
+    func importDrop(_ staged: URL, into parent: [String]) async throws {
+        guard project == parent.first else { throw DiskError.drop }
+        try await disk.importDrop(staged, into: parent)
+        guard project == parent.first else { return }
+        tree[parent] = try await disk.entries(parent)
+        workingTreeChanges.send(())
+    }
+
+    func moveEntry(_ path: [String], into parent: [String]) async throws {
+        guard project == path.first, project == parent.first else { throw DiskError.drop }
+        let oldParent = Array(path.dropLast())
+        guard oldParent != parent else { return }
+        let affected = tabs.filter { $0.starts(with: path) }
+        try requireSaved(affected)
+        try await disk.moveEntry(path, into: parent)
+        // A saved editor can be reopened at its new path; never discard dirty buffers.
+        for tab in affected { try await closeTab(tab) }
+        tree = tree.filter { !$0.key.starts(with: path) }
+        tree[oldParent] = try await disk.entries(oldParent)
+        tree[parent] = try await disk.entries(parent)
+        previewChanges.send(path)
+        workingTreeChanges.send(())
+    }
+
+    func copyEntry(_ path: [String], into parent: [String], duplicate: Bool = false) async throws {
+        guard project == path.first, project == parent.first else { throw DiskError.drop }
+        try requireSaved(tabs.filter { $0.starts(with: path) })
+        _ = try await disk.copyEntry(path, into: parent, duplicate: duplicate)
+        tree[parent] = try await disk.entries(parent)
+        workingTreeChanges.send(())
+    }
+
+    func refreshTrash() async throws { trashItems = try await disk.trashEntries() }
+
+    func restoreTrash(_ id: UUID) async throws {
+        let path = try await disk.restoreTrash(id)
+        try await refreshTrash()
+        if path.count == 1 { try await refreshProjects() }
+        else if project == path.first {
+            let parent = Array(path.dropLast())
+            if tree[parent] != nil { tree[parent] = try await disk.entries(parent) }
+            workingTreeChanges.send(())
+        }
+    }
+
+    func permanentlyDeleteTrash(_ id: UUID) async throws {
+        try await disk.permanentlyDeleteTrash(id)
+        try await refreshTrash()
+    }
+
     func change(_ path: [String], newName: String?) async throws {
         if let newName { try await disk.rename(path, to: newName) }
-        else { try await disk.delete(path) }
+        else { try await disk.trash(path) }
         let removed = tabs.filter { $0.starts(with: path) }
         for tab in removed {
             buffers.removeValue(forKey: tab)

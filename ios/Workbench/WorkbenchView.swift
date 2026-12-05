@@ -1,5 +1,87 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import UIKit
+
+// Keep provider access inside the drop callback; stage temporary files
+// before their provider revokes access, then apply the batch on the main actor.
+private enum ExplorerDropItem {
+    case copy(URL)
+    case move([String])
+
+    static let internalType = "dev.kipd0.workbench.entry"
+
+    static func provider(for path: [String]) -> NSItemProvider {
+        let provider = NSItemProvider()
+        provider.suggestedName = path.last
+        provider.registerDataRepresentation(forTypeIdentifier: internalType, visibility: .ownProcess) { completion in
+            do { completion(try JSONEncoder().encode(path), nil) }
+            catch { completion(nil, error) }
+            return nil
+        }
+        return provider
+    }
+
+    static func load(_ provider: NSItemProvider, completion: @escaping (Result<Self, Error>) -> Void) {
+        if provider.hasItemConformingToTypeIdentifier(internalType) {
+            provider.loadDataRepresentation(forTypeIdentifier: internalType) { data, error in
+                completion(Result {
+                    guard let data else { throw error ?? DiskError.drop }
+                    return .move(try JSONDecoder().decode([String].self, from: data))
+                })
+            }
+            return
+        }
+
+        func loadRepresentation() {
+            let identifiers = provider.registeredTypeIdentifiers
+            let type = identifiers.first { UTType($0)?.conforms(to: .directory) == true }
+                ?? identifiers.first { UTType($0)?.conforms(to: .data) == true && $0 != UTType.fileURL.identifier }
+                ?? identifiers.first { UTType($0)?.conforms(to: .item) == true && $0 != UTType.fileURL.identifier }
+            guard let type else { completion(.failure(DiskError.drop)); return }
+            provider.loadInPlaceFileRepresentation(forTypeIdentifier: type) { url, inPlace, error in
+                if let url {
+                    completion(Result { .copy(try ProjectDisk.stageDrop(url, suggestedName: inPlace ? nil : provider.suggestedName)) })
+                } else {
+                    // Some file providers only implement a copied representation.
+                    provider.loadFileRepresentation(forTypeIdentifier: type) { copiedURL, copyError in
+                        completion(Result {
+                            guard let copiedURL else { throw copyError ?? error ?? DiskError.drop }
+                            return .copy(try ProjectDisk.stageDrop(copiedURL, suggestedName: provider.suggestedName))
+                        })
+                    }
+                }
+            }
+        }
+
+        // Files can offer a security-scoped file URL, including whole folders.
+        // Use it when accessible, otherwise request the provider's file representation.
+        if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                let url = (item as? URL)
+                    ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
+                    ?? (item as? String).flatMap { URL(string: $0) }
+                if let url, let staged = try? ProjectDisk.stageDrop(url) {
+                    completion(.success(.copy(staged)))
+                } else { loadRepresentation() }
+            }
+        } else { loadRepresentation() }
+    }
+}
+
+private final class ExplorerDropBatch {
+    private let lock = NSLock()
+    private var results: [Int: Result<ExplorerDropItem, Error>] = [:]
+    func append(_ result: Result<ExplorerDropItem, Error>, at index: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        results[index] = result
+    }
+    func ordered() -> [Result<ExplorerDropItem, Error>] {
+        lock.lock()
+        defer { lock.unlock() }
+        return results.keys.sorted().compactMap { results[$0] }
+    }
+}
 
 private enum Naming {
     case create([String], Bool), rename([String])
@@ -179,7 +261,24 @@ struct WorkbenchView: View {
     @State private var importing = false
     @State private var gitSelection: GitSelection?
     @State private var github = false
-    @State private var console = LocalCommandSession()
+    private struct TerminalTab: Identifiable {
+        let id = UUID()
+        let number: Int
+        let session: AlpineSession
+    }
+    @State private var terminals = [TerminalTab(number: 1, session: AlpineSession())]
+    @State private var selectedTerminal: UUID?
+    @State private var nextTerminalNumber = 2
+    private var activeTerminalID: UUID? { selectedTerminal ?? terminals.first?.id }
+    private let terminalLimit = 8
+    private struct FileClipboard {
+        let path: [String]
+        let cut: Bool
+    }
+    @State private var fileClipboard: FileClipboard?
+    @State private var showTrash = false
+    @State private var trashDeletion: TrashEntry?
+    @State private var trashError: String?
     @AppStorage(WorkbenchLayout.dockRatioKey) private var dockRatio = Double(WorkbenchLayout.defaultDockRatio)
     @AppStorage(WorkbenchLayout.dockPlacementKey) private var dockPlacement = PanePlacement.bottom
     @AppStorage(WorkbenchLayout.sideDockRatioKey) private var sideDockRatio = Double(WorkbenchLayout.defaultSideDockRatio)
@@ -220,6 +319,7 @@ struct WorkbenchView: View {
     @State private var naming: Naming?
     @State private var name = ""
     @State private var selection: Entry?
+    @State private var dropTarget: [String]?
     @State private var managedProject: Entry?
     @State private var deletion: Entry?
     @State private var discarding = false
@@ -350,7 +450,12 @@ struct WorkbenchView: View {
         .onChange(of: model.project) { _ in
             terminalFullscreen = false
             closeToolbarSearch()
-            console = LocalCommandSession()
+            for tab in terminals { tab.session.close() }
+            AlpineSession.stopProject()
+            terminals = [TerminalTab(number: 1, session: AlpineSession())]
+            selectedTerminal = nil
+            nextTerminalNumber = 2
+            fileClipboard = nil
             closePreview()
             navigator = .explorer
             gitInitialized = nil
@@ -393,6 +498,7 @@ struct WorkbenchView: View {
         .onChange(of: model.tabs) { tabs in editorActions = editorActions.filter { tabs.contains($0.key) } }
         .sheet(isPresented: $github) { GitHubDashboard(workspace: model) }
         .sheet(item: $gitSelection) { GitPanel(workspace: model, selection: $0) }
+        .sheet(isPresented: $showTrash) { trashPanel }
         .sheet(isPresented: $settings) {
             Preferences(workspace: model)
         }
@@ -423,8 +529,8 @@ struct WorkbenchView: View {
                 }
             }
         }
-        .alert("Delete permanently?", isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }), presenting: deletion) { entry in
-            Button("Delete", role: .destructive) {
+        .alert("Move to Trash?", isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }), presenting: deletion) { entry in
+            Button("Move to Trash", role: .destructive) {
                 leaving(model.tabs.filter { $0.starts(with: entry.path) }) {
                     try await model.change(entry.path, newName: nil)
                     if previewPath?.starts(with: entry.path) == true { closePreview() }
@@ -432,7 +538,7 @@ struct WorkbenchView: View {
                 }
             }
             Button("Cancel", role: .cancel) {}
-        } message: { Text($0.folder ? "Delete \($0.name) and all its contents?" : "Delete \($0.name)?") }
+        } message: { Text("Move \($0.name) to Trash? You can restore it later.") }
         .alert("Reload from disk?", isPresented: $discarding) {
             Button("Reload", role: .destructive) { if let file = model.file { model.run { try await model.reload(file) } } }
             Button("Cancel", role: .cancel) {}
@@ -747,13 +853,77 @@ struct WorkbenchView: View {
         dockVisibility = "hidden"
     }
 
+    private func selectTerminal(_ tab: TerminalTab) {
+        if let previous = terminals.first(where: { $0.id == activeTerminalID }), previous.id != tab.id {
+            previous.session.deactivate()
+        }
+        selectedTerminal = tab.id
+    }
+
+    private func addTerminal() {
+        guard terminals.count < terminalLimit else { return }
+        let tab = TerminalTab(number: nextTerminalNumber, session: AlpineSession())
+        nextTerminalNumber += 1
+        terminals.append(tab)
+        selectTerminal(tab)
+    }
+
+    private func closeTerminal(_ tab: TerminalTab) {
+        guard let index = terminals.firstIndex(where: { $0.id == tab.id }) else { return }
+        let wasActive = activeTerminalID == tab.id
+        tab.session.close()
+        terminals.remove(at: index)
+        if terminals.isEmpty { addTerminal() }
+        else if wasActive { selectedTerminal = terminals[min(index, terminals.count - 1)].id }
+    }
+
+    private var terminalTabs: some View {
+        HStack(spacing: 4) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(terminals) { tab in
+                        HStack(spacing: 0) {
+                            Button { selectTerminal(tab) } label: {
+                                Text("Terminal \(tab.number)")
+                                    .font(.caption.weight(.medium))
+                                    .padding(.horizontal, 9).frame(minHeight: 32)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(activeTerminalID == tab.id ? .isSelected : [])
+                            Button { closeTerminal(tab) } label: {
+                                Image(systemName: "xmark").font(.caption2)
+                                    .frame(width: 30, height: 32)
+                            }.buttonStyle(.plain)
+                                .accessibilityLabel("Close terminal \(tab.number)")
+                        }
+                        .background(activeTerminalID == tab.id ? palette.selection : .clear,
+                                    in: RoundedRectangle(cornerRadius: 5))
+                    }
+                }.padding(.horizontal, 6)
+            }
+            Button(action: addTerminal) {
+                Image(systemName: "plus").frame(width: 38, height: 36)
+            }.buttonStyle(.plain).disabled(terminals.count >= terminalLimit)
+                .accessibilityLabel("New terminal")
+        }.background(palette.terminal)
+    }
+
     private func developmentDock(_ project: String, visible: Bool, wide: Bool) -> some View {
         return VStack(spacing: 0) {
             dockHeader(wide: wide)
             divider
             if visible {
-                LocalConsoleContent(workspace: model, project: project, console: console)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                terminalTabs
+                divider
+                ZStack {
+                    ForEach(terminals) { tab in
+                        AlpineConsole(workspace: model, project: project, session: tab.session)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .opacity(activeTerminalID == tab.id ? 1 : 0)
+                            .allowsHitTesting(activeTerminalID == tab.id)
+                            .accessibilityHidden(activeTerminalID != tab.id)
+                    }
+                }
             }
         }
         .background(palette.terminal)
@@ -899,7 +1069,7 @@ struct WorkbenchView: View {
         guard let project = model.project, model.externalNames[project] == nil else { return }
         do {
             try await Task.sleep(nanoseconds: 300_000_000)
-            let root = try await model.gitProjectURL(project)
+            let root = try await model.projectURL(project)
             try Task.checkCancellation()
             let snapshot = try await GitService.shared.snapshot(root)
             try Task.checkCancellation()
@@ -986,6 +1156,7 @@ struct WorkbenchView: View {
                     libraryAction("Open External Folder…", symbol: "folder") { importing = true }
                     libraryAction("Clone Git Repository…", symbol: "arrow.down.to.line") { gitSelection = GitSelection(project: nil) }
                     libraryAction("GitHub…", symbol: "network") { github = true }
+                    libraryAction("Trash", symbol: "trash") { showTrash = true }
                 }
             }
             .listRowInsets(EdgeInsets(top: 20, leading: 16, bottom: 16, trailing: 16))
@@ -1149,10 +1320,92 @@ struct WorkbenchView: View {
         .accessibilityElement(children: .contain)
     }
 
+    private func pasteFiles(into parent: [String]) {
+        guard let clipboard = fileClipboard, clipboard.path.first == parent.first else { return }
+        let affected = model.tabs.filter { $0.starts(with: clipboard.path) }
+        leaving(affected) {
+            if clipboard.cut {
+                try await model.moveEntry(clipboard.path, into: parent)
+                if previewPath?.starts(with: clipboard.path) == true { closePreview() }
+                if selection?.path.starts(with: clipboard.path) == true { selection = nil }
+                fileClipboard = nil
+            } else {
+                try await model.copyEntry(clipboard.path, into: parent)
+            }
+        }
+    }
+
     private func management(_ entry: Entry) -> some View {
         Group {
+            if entry.path.count > 1 {
+                Button { fileClipboard = FileClipboard(path: entry.path, cut: false) } label: {
+                    Label("Copy", systemImage: "doc.on.doc")
+                }
+                Button { fileClipboard = FileClipboard(path: entry.path, cut: true) } label: {
+                    Label("Cut", systemImage: "scissors")
+                }
+                if entry.folder, fileClipboard?.path.first == entry.path.first, fileClipboard != nil {
+                    Button { pasteFiles(into: entry.path) } label: {
+                        Label("Paste into Folder", systemImage: "doc.on.clipboard")
+                    }
+                }
+                Button {
+                    leaving(model.tabs.filter { $0.starts(with: entry.path) }) {
+                        try await model.copyEntry(entry.path, into: Array(entry.path.dropLast()), duplicate: true)
+                    }
+                } label: { Label("Duplicate", systemImage: "plus.square.on.square") }
+            }
             Button("Rename") { prompt(.rename(entry.path)) }
-            Button("Delete", role: .destructive) { deletion = entry }
+            Button("Move to Trash", role: .destructive) { deletion = entry }
+        }
+    }
+
+    private var trashPanel: some View {
+        NavigationStack {
+            List {
+                if model.trashItems.isEmpty {
+                    Text("Trash is empty.").foregroundStyle(.secondary)
+                }
+                ForEach(model.trashItems) { item in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label(item.name, systemImage: item.folder ? "folder" : "doc")
+                        Text(item.path.joined(separator: "/")).font(.caption).foregroundStyle(.secondary)
+                        Text(item.deletedAt, style: .date).font(.caption2).foregroundStyle(.secondary)
+                        HStack {
+                            Button("Restore") {
+                                model.run {
+                                    do { try await model.restoreTrash(item.id) }
+                                    catch { trashError = error.localizedDescription }
+                                }
+                            }
+                                .buttonStyle(.borderless)
+                                .disabled(model.busy || (item.path.first?.hasPrefix(".external-") == true && model.project != item.path.first))
+                            Spacer()
+                            Button("Delete Permanently", role: .destructive) { trashDeletion = item }
+                                .buttonStyle(.borderless).disabled(model.busy)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Trash")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showTrash = false } } }
+            .task {
+                do { try await model.refreshTrash() }
+                catch { trashError = error.localizedDescription }
+            }
+            .alert("Trash error", isPresented: Binding(get: { trashError != nil }, set: { if !$0 { trashError = nil } })) {
+                Button("OK") {}
+            } message: { Text(trashError ?? "") }
+            .alert("Delete permanently?", isPresented: Binding(get: { trashDeletion != nil },
+                    set: { if !$0 { trashDeletion = nil } }), presenting: trashDeletion) { item in
+                Button("Delete", role: .destructive) {
+                    model.run {
+                        do { try await model.permanentlyDeleteTrash(item.id) }
+                        catch { trashError = error.localizedDescription }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text("This cannot be undone: \($0.name)") }
         }
     }
 
@@ -1185,6 +1438,62 @@ struct WorkbenchView: View {
         }
     }
 
+    private var explorerDropTypes: [String] {
+        [ExplorerDropItem.internalType, UTType.fileURL.identifier, UTType.folder.identifier, UTType.item.identifier]
+    }
+
+    private func dropHighlight(_ path: [String]) -> Binding<Bool> {
+        Binding(get: { dropTarget == path }, set: { active in
+            if active { dropTarget = path }
+            else if dropTarget == path { dropTarget = nil }
+        })
+    }
+
+    private func acceptExplorerDrop(_ providers: [NSItemProvider], into parent: [String]) -> Bool {
+        guard !providers.isEmpty, !model.busy, parent.first == model.project else { return false }
+        dropTarget = nil
+        model.busy = true
+        let batch = ExplorerDropBatch()
+        let group = DispatchGroup()
+        for (index, provider) in providers.enumerated() {
+            group.enter()
+            ExplorerDropItem.load(provider) { result in
+                batch.append(result, at: index)
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) {
+            Task { @MainActor in
+                defer { model.busy = false }
+                var errors: [String] = []
+                for result in batch.ordered() {
+                    do {
+                        switch try result.get() {
+                        case let .copy(staged):
+                            defer { try? FileManager.default.removeItem(at: staged.deletingLastPathComponent()) }
+                            try await model.importDrop(staged, into: parent)
+                        case let .move(path):
+                            try await model.moveEntry(path, into: parent)
+                            if previewPath?.starts(with: path) == true { closePreview() }
+                            if selection?.path.starts(with: path) == true { selection = nil }
+                        }
+                    } catch { errors.append(error.localizedDescription) }
+                }
+                if !errors.isEmpty { model.error = errors.joined(separator: "\n") }
+            }
+        }
+        return true
+    }
+
+    @ViewBuilder
+    private func explorerDropRow<V: View>(_ row: V, entry: Entry) -> some View {
+        if entry.folder {
+            row.onDrop(of: explorerDropTypes, isTargeted: dropHighlight(entry.path)) {
+                acceptExplorerDrop($0, into: entry.path)
+            }
+        } else { row }
+    }
+
     private func explorer(_ project: String) -> some View {
         let selected = selection.flatMap { $0.path.first == project ? $0 : nil }
         let parent = selected.map { $0.folder ? $0.path : Array($0.path.dropLast()) } ?? [project]
@@ -1197,7 +1506,10 @@ struct WorkbenchView: View {
                     .accessibilityIdentifier("explorer.newFile")
                 Menu {
                     Button("New Folder") { prompt(.create(parent, true)) }
-                    Button("Select Project Root") { selection = nil }
+                    if fileClipboard != nil {
+                        Button { pasteFiles(into: parent) } label: { Label("Paste", systemImage: "doc.on.clipboard") }
+                    }
+                    Button { showTrash = true } label: { Label("Trash", systemImage: "trash") }
                     if let selected { management(selected) }
                 } label: {
                     Image(systemName: "ellipsis").frame(width: 44, height: 44)
@@ -1215,7 +1527,11 @@ struct WorkbenchView: View {
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .padding(.leading, 13)
                     .contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityLabel("Select project root")
+                }.buttonStyle(.plain).accessibilityLabel("Project root")
+                    .background(dropTarget == [project] ? palette.accent.opacity(0.25) : .clear, in: RoundedRectangle(cornerRadius: 4))
+                    .onDrop(of: explorerDropTypes, isTargeted: dropHighlight([project])) {
+                        acceptExplorerDrop($0, into: [project])
+                    }
                 chromeIcon("New Folder", "folder.badge.plus") { prompt(.create(parent, true)) }
             }
             ScrollView {
@@ -1224,7 +1540,7 @@ struct WorkbenchView: View {
                         let highlighted = (selected?.path ?? previewPath ?? model.file) == entry.path
                         let marker = gitMarkers[entry.path.dropFirst().joined(separator: "/")]
                         let kind = language(entry.name)
-                        Button {
+                        let row = Button {
                             if entry.folder {
                                 model.run { try await model.expand(entry.path); selection = entry }
                             } else if PreviewKind.opensFromExplorer(entry.name) {
@@ -1260,7 +1576,7 @@ struct WorkbenchView: View {
                             .padding(.leading, CGFloat(min(5, entry.path.count - 2)) * 10)
                             .padding(.horizontal, 8)
                             .frame(minHeight: 32)
-                            .background(highlighted ? palette.selection : .clear, in: RoundedRectangle(cornerRadius: 4))
+                            .background(dropTarget == entry.path ? palette.accent.opacity(0.25) : highlighted ? palette.selection : .clear, in: RoundedRectangle(cornerRadius: 4))
                             .frame(minHeight: 44).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -1269,6 +1585,8 @@ struct WorkbenchView: View {
                             marker.map { "Git status " + gitMarker($0) } ?? "")
                         .accessibilityAddTraits(highlighted ? .isSelected : [])
                         .contextMenu { management(entry) }
+                        .onDrag { ExplorerDropItem.provider(for: entry.path) }
+                        explorerDropRow(row, entry: entry)
                     }
                 }.padding(.horizontal, 4)
             }

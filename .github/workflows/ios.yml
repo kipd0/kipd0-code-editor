@@ -17,6 +17,10 @@ jobs:
         run: ios/GitHubTests/test.sh
       - name: Test the preview console
         run: node ios/PreviewTests/console.cjs
+      - name: Test terminal extra keys and selection
+        run: |
+          node ios/AlpineTests/keys.cjs
+          node ios/AlpineTests/selection.cjs
   foundation:
     runs-on: macos-15
     timeout-minutes: 40
@@ -25,6 +29,8 @@ jobs:
         working-directory: ios
     steps:
       - uses: actions/checkout@v4
+      - name: Install Alpine build tools
+        run: brew install meson ninja llvm lld
       - name: Prepare pinned libgit2 for macOS, simulator and device
         run: scripts/prepare-git.sh macosx iphonesimulator iphoneos
       - name: Test Git against a disposable bare remote

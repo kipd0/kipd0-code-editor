@@ -63,12 +63,6 @@ struct StorageTests {
         try await expectFailure { try await disk.create(project + ["alias", "escape"], folder: false) }
         try Data([0xff, 0]).write(to: projectURL.appendingPathComponent("binary"))
         try await expectFailure { _ = try await disk.read(project + ["binary"]) }
-        guard try await disk.fileCommand("cat Sources/main.swift", project: project[0]) == content,
-              try await disk.fileCommand("ls Sources", project: project[0]) == "main.swift"
-        else { throw Failed(message: "Local file commands") }
-        for command in ["rm Sources/main.swift", "cat ../outside", "ls /", "cat alias/file", "cat binary", "cat SOURCES/../binary"] {
-            try await expectFailure { _ = try await disk.fileCommand(command, project: project[0]) }
-        }
         let recoveryPath = [UUID().uuidString, "draft.swift"]
         try await disk.checkpoint(.init(text: content, baseline: "original"), path: recoveryPath)
         let restored = try await disk.draft(recoveryPath)
@@ -88,6 +82,60 @@ struct StorageTests {
         let versions = try await reopened.history(file)
         guard let latest = versions.first, try await reopened.version(latest, path: file) == external
         else { throw Failed(message: "Previous revision unavailable") }
+        // Import a file and a recursive folder without overwriting existing files.
+        let incoming = temporary.appendingPathComponent("Incoming")
+        let nested = incoming.appendingPathComponent("Nested")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        try Data("dropped text".utf8).write(to: nested.appendingPathComponent("text.txt"))
+        let stagedFolder = try ProjectDisk.stageDrop(incoming)
+        defer { try? FileManager.default.removeItem(at: stagedFolder.deletingLastPathComponent()) }
+        try await disk.importDrop(stagedFolder, into: folder)
+        guard try await disk.read(folder + ["Incoming", "Nested", "text.txt"]) == "dropped text" else {
+            throw Failed(message: "Recursive folder drop")
+        }
+        try await expectFailure { try await disk.importDrop(stagedFolder, into: folder) }
+        let stagedFile = try ProjectDisk.stageDrop(nested.appendingPathComponent("text.txt"))
+        defer { try? FileManager.default.removeItem(at: stagedFile.deletingLastPathComponent()) }
+        try await disk.importDrop(stagedFile, into: project)
+        try await disk.moveEntry(project + ["text.txt"], into: folder)
+        guard try await disk.read(folder + ["text.txt"]) == "dropped text",
+              !FileManager.default.fileExists(atPath: projectURL.appendingPathComponent("text.txt").path),
+              FileManager.default.fileExists(atPath: nested.appendingPathComponent("text.txt").path) else {
+            throw Failed(message: "Copy or internal move")
+        }
+        try await expectFailure { try await disk.moveEntry(folder, into: folder + ["Incoming"]) }
+        try await expectFailure { try await disk.importDrop(stagedFile, into: folder) }
+        try FileManager.default.createSymbolicLink(at: incoming.appendingPathComponent("bad-link"), withDestinationURL: temporary)
+        try await expectFailure { _ = try ProjectDisk.stageDrop(incoming) }
+
+        // Copy, duplicate, and recover a folder and its nested content.
+        let duplicate = try await disk.copyEntry(folder + ["text.txt"], into: folder, duplicate: true)
+        guard duplicate.last == "text copy.txt", try await disk.read(duplicate) == "dropped text" else {
+            throw Failed(message: "Duplicate file")
+        }
+        let copied = try await disk.copyEntry(folder + ["Incoming"], into: project)
+        guard try await disk.read(copied + ["Nested", "text.txt"]) == "dropped text" else {
+            throw Failed(message: "Copy folder")
+        }
+        try await disk.trash(copied)
+        guard let trashed = try await disk.trashEntries().first(where: { $0.path == copied }),
+              !FileManager.default.fileExists(atPath: projectURL.appendingPathComponent("Incoming").path) else {
+            throw Failed(message: "Trash move")
+        }
+        // Reopen storage to verify deletion is recoverable after app restart.
+        let trashReopened = ProjectDisk(documents: temporary, metadata: temporary.appendingPathComponent("Metadata"))
+        let restoredPath = try await trashReopened.restoreTrash(trashed.id)
+        guard restoredPath == copied,
+              try await trashReopened.read(copied + ["Nested", "text.txt"]) == "dropped text" else {
+            throw Failed(message: "Trash restore")
+        }
+        try await disk.trash(duplicate)
+        let duplicateTrash = try await disk.trashEntries().first { $0.path == duplicate }
+        guard let duplicateTrash else { throw Failed(message: "Trash entry missing") }
+        try await disk.create(duplicate, folder: false)
+        try await expectFailure { _ = try await disk.restoreTrash(duplicateTrash.id) }
+        try await disk.permanentlyDeleteTrash(duplicateTrash.id)
+
         try await disk.rename(folder, to: "Code")
         guard try await disk.read(project + ["Code", "main.swift"]) == content else { throw Failed(message: "Rename") }
         try await disk.delete(project)

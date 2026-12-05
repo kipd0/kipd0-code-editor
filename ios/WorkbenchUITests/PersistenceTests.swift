@@ -16,7 +16,7 @@ final class PersistenceTests: XCTestCase {
         field.typeText("Terminal-" + UUID().uuidString.prefix(8))
         app.alerts.buttons["Apply"].tap()
         XCTAssertTrue(projects.waitForExistence(timeout: 15))
-        let terminal = app.textFields["terminal.local.input"].firstMatch
+        let terminal = app.webViews["terminal.alpine"].firstMatch
         if !terminal.isHittable {
             let development = app.buttons["Development Tools"].firstMatch
             XCTAssertTrue(development.waitForExistence(timeout: 10))
@@ -30,9 +30,31 @@ final class PersistenceTests: XCTestCase {
         XCTAssertTrue(exit.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertFalse(projects.exists)
         XCTAssertTrue(terminal.isHittable)
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Shell ready"), object: terminal)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 45), .completed)
         terminal.tap()
-        terminal.typeText("help\n")
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "pwd")).firstMatch.waitForExistence(timeout: 5))
+        terminal.typeText("test -f /etc/alpine-release && mkdir sample && cd sample && touch proof && cd .. && ls sample | tr a-z A-Z\n")
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "PROOF")).firstMatch.waitForExistence(timeout: 30))
+        // Each terminal has an independent environment. Closing the second
+        // shell must leave the first session and its environment intact.
+        terminal.typeText("export TAB_MARKER=alive\n")
+        let newTerminal = app.buttons["New terminal"].firstMatch
+        XCTAssertTrue(newTerminal.waitForExistence(timeout: 10))
+        newTerminal.tap()
+        let secondTab = app.buttons["Terminal 2"].firstMatch
+        XCTAssertTrue(secondTab.waitForExistence(timeout: 10))
+        let secondTerminal = app.webViews["terminal.alpine"].firstMatch
+        let secondReady = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Shell ready"), object: secondTerminal)
+        XCTAssertEqual(XCTWaiter.wait(for: [secondReady], timeout: 45), .completed)
+        secondTerminal.tap()
+        secondTerminal.typeText("test -z \"$TAB_MARKER\" && printf '%s%s\\n' SECOND _OK\n")
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "SECOND_OK")).firstMatch.waitForExistence(timeout: 30))
+        app.buttons["Close terminal 2"].tap()
+        XCTAssertTrue(app.buttons["Terminal 1"].firstMatch.waitForExistence(timeout: 10))
+        let firstTerminal = app.webViews["terminal.alpine"].firstMatch
+        firstTerminal.tap()
+        firstTerminal.typeText("test \"$TAB_MARKER\" = alive && printf '%s%s\\n' FIRST _OK\n")
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "FIRST_OK")).firstMatch.waitForExistence(timeout: 30))
         exit.tap()
         XCTAssertTrue(projects.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(expand.waitForExistence(timeout: 10), app.debugDescription)
