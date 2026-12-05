@@ -14,7 +14,7 @@ function run(script) {
     const surface = {addEventListener() {}};
     const toolbar = {appendChild(button) { buttons.push(button); }};
     const document = {
-        getElementById(id) { return id === 'terminal' ? surface : toolbar; },
+        getElementById(id) { return id === 'terminal' ? surface : id === 'terminal-keys' ? toolbar : null; },
         createElement() {
             return {attributes:{}, handlers:{},
                 setAttribute(key, value) { this.attributes[key] = value; },

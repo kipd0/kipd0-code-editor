@@ -5,21 +5,84 @@ terminal.loadAddon(fit);
 const surface = document.getElementById('terminal');
 terminal.open(surface);
 
+// xterm disables DOM text selection on its rendered rows. A selectable
+// sibling mirrors the visible buffer on touch devices, so WebKit supplies
+// native long-press selection, draggable handles, and its standard Copy menu.
+const selectionLayer = document.getElementById('terminal-selection');
+let selectionTouchHeld = false;
+function nativeSelection() {
+    if (!selectionLayer) return null;
+    const selection = document.getSelection();
+    return selection && !selection.isCollapsed &&
+        selectionLayer.contains(selection.anchorNode) &&
+        selectionLayer.contains(selection.focusNode) ? selection : null;
+}
+function syncSelectionLayer() {
+    if (!selectionLayer || selectionTouchHeld || nativeSelection()) return;
+    const screen = surface.querySelector('.xterm-screen');
+    if (!screen || !terminal.rows) return;
+    const rect = screen.getBoundingClientRect();
+    const parent = surface.getBoundingClientRect();
+    if (!rect.height || !rect.width) return;
+    const buffer = terminal.buffer.active;
+    const lines = [];
+    for (let row = 0; row < terminal.rows; row++) {
+        const line = buffer.getLine(buffer.viewportY + row);
+        lines.push(line ? line.translateToString(true) : '');
+    }
+    const snapshot = lines.join('\n');
+    // Replacing a text node unnecessarily would discard WebKit's selection.
+    if (selectionLayer.textContent !== snapshot) selectionLayer.textContent = snapshot;
+    Object.assign(selectionLayer.style, {
+        left: rect.left - parent.left + 'px',
+        top: rect.top - parent.top + 'px',
+        width: rect.width + 'px',
+        height: rect.height + 'px',
+        fontFamily: terminal.options.fontFamily,
+        fontSize: terminal.options.fontSize + 'px',
+        fontWeight: terminal.options.fontWeight,
+        lineHeight: rect.height / terminal.rows + 'px',
+        letterSpacing: terminal.options.letterSpacing + 'px'
+    });
+}
+if (selectionLayer) {
+    terminal.onRender(syncSelectionLayer);
+    terminal.onScroll(syncSelectionLayer);
+    terminal.onResize(syncSelectionLayer);
+    document.addEventListener('selectionchange', () => {
+        const selected = !!nativeSelection();
+        selectionLayer.classList.toggle('selecting', selected);
+        if (!selected) syncSelectionLayer();
+    });
+    // A quick tap still opens the keyboard; long-press and Copy are native.
+    selectionLayer.addEventListener('click', () => {
+        if (!nativeSelection() && Date.now() - lastTouchStart < 450) terminal.focus();
+    });
+}
+let lastTouchStart = 0;
+
 // xterm uses a virtual viewport. Translate finger movement over its text
 // into scrollback lines instead of requiring its narrow scrollbar.
 let gesture = null;
 const touchOptions = {capture:true, passive:false};
 surface.addEventListener('touchstart', event => {
     gesture = null;
-    if (event.touches.length !== 1 || terminal.buffer.active.type !== 'normal') return;
+    selectionTouchHeld = false;
+    if (nativeSelection()) return; // Let WebKit move its selection handles.
+    if (event.touches.length !== 1) return;
+    lastTouchStart = Date.now();
+    syncSelectionLayer();
+    selectionTouchHeld = !!selectionLayer && selectionLayer.contains(event.target);
+    if (terminal.buffer.active.type !== 'normal') return;
     const touch = event.touches[0];
     gesture = {id:touch.identifier, x:touch.clientX, y:touch.clientY,
         lastY:touch.clientY, remainder:0, scrolling:false};
 }, touchOptions);
 surface.addEventListener('touchmove', event => {
-    if (!gesture) return;
+    if (!gesture || nativeSelection()) return;
     if (event.touches.length !== 1 || terminal.buffer.active.type !== 'normal') {
         gesture = null;
+        selectionTouchHeld = false;
         return;
     }
     const touch = event.touches[0];
@@ -27,9 +90,12 @@ surface.addEventListener('touchmove', event => {
     if (!gesture.scrolling) {
         const dx = Math.abs(touch.clientX - gesture.x);
         const dy = Math.abs(touch.clientY - gesture.y);
-        if (dx > 8 && dx > dy) { gesture = null; return; }
+        if (dx > 8 && dx > dy) { gesture = null; selectionTouchHeld = false; return; }
         if (dy < 8 || dy < dx) return;
+        // A stationary hold belongs to native selection, not scrollback.
+        if (selectionTouchHeld && Date.now() - lastTouchStart >= 450) return;
         gesture.scrolling = true;
+        selectionTouchHeld = false;
     }
     if (event.cancelable) event.preventDefault();
     event.stopPropagation();
@@ -54,8 +120,14 @@ surface.addEventListener('touchend', event => {
         event.stopPropagation();
     }
     gesture = null;
+    selectionTouchHeld = false;
+    if (Date.now() - lastTouchStart < 450) syncSelectionLayer();
 }, touchOptions);
-surface.addEventListener('touchcancel', () => { gesture = null; }, touchOptions);
+surface.addEventListener('touchcancel', () => {
+    gesture = null;
+    selectionTouchHeld = false;
+    syncSelectionLayer();
+}, touchOptions);
 const send = body => window.webkit.messageHandlers.alpine.postMessage(body);
 surface.addEventListener('focusout', () => send({blur:true}));
 // One-shot modifiers apply to the next typed character or toolbar key.
@@ -120,6 +192,8 @@ for (const symbol of ['/', '-', '_', '|', '~', '.', ':', ';', '=', '+', '$', '&'
     addKey(symbol, symbol, () => terminal.input(symbol));
 }
 terminal.onData(input => {
+    const selected = nativeSelection();
+    if (selected) selected.removeAllRanges();
     // Do not rewrite multi-character paste or existing escape sequences.
     if (modifiers.ctrl || modifiers.alt) {
         const active = takeModifiers();
@@ -129,7 +203,10 @@ terminal.onData(input => {
 });
 terminal.onResize(({rows, cols}) => send({rows, cols}));
 new ResizeObserver(() => {
-    if (surface.clientWidth && surface.clientHeight) fit.fit();
+    if (surface.clientWidth && surface.clientHeight) {
+        fit.fit();
+        syncSelectionLayer();
+    }
 }).observe(surface);
 window.receive = base64 => terminal.write(Uint8Array.from(atob(base64), c => c.charCodeAt(0)),
     () => send({drained:true}));
