@@ -68,6 +68,7 @@ private final class AlpineShell {
             }
             try fm.moveItem(at: staging, to: root)
         }
+        workbench_set_guest_hostname()
         try check(alpine_boot(root.appendingPathComponent("data").path, { pid, _ in
             let runtime = AlpineShell.shared
             runtime.queue.async {
