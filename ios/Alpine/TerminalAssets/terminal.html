@@ -7,14 +7,6 @@
 html, body {height:100%;margin:0;background:#111319;overflow:hidden;overscroll-behavior:none}
 body {display:flex;flex-direction:column}
 #terminal {flex:1;min-height:0;min-width:0;overflow:hidden;position:relative}
-#terminal-selection {display:none;position:absolute;z-index:20;margin:0;padding:0;border:0;
-    overflow:hidden;white-space:pre;cursor:text;color:transparent;background:transparent;
-    font-variant-ligatures:none;-webkit-user-select:text;user-select:text;-webkit-touch-callout:default}
-@media (any-pointer:coarse) {
-    #terminal-selection {display:block}
-}
-#terminal-selection.selecting {color:#e0e5f0;background:#111319}
-#terminal-selection::selection {color:#e0e5f0;background:#365d91}
 #terminal-keys {flex:none;display:flex;align-items:center;gap:4px;padding:4px 6px;
     overflow-x:auto;overflow-y:hidden;scrollbar-width:none;touch-action:pan-x;
     background:#1e222d;border-top:1px solid #343946;color:#e0e5f0}
@@ -30,4 +22,4 @@ body {display:flex;flex-direction:column}
 #terminal .xterm-viewport {scrollbar-width:none}
 #terminal .xterm-viewport::-webkit-scrollbar {display:none}
 </style>
-</head><body><div id="terminal"><pre id="terminal-selection" aria-hidden="true"></pre></div><div id="terminal-keys" role="toolbar" aria-label="Terminal extra keys"></div><script src="xterm.js"></script><script src="addon-fit.js"></script><script src="terminal.js"></script></body></html>
+</head><body><div id="terminal"></div><div id="terminal-keys" role="toolbar" aria-label="Terminal extra keys"></div><script src="xterm.js"></script><script src="addon-fit.js"></script><script src="terminal.js"></script></body></html>

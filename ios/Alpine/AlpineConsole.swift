@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import WebKit
+import UIKit
 
 // Guest writers may run on several threads. Keep only one write in flight to
 // WebKit and let the guest tty apply backpressure until xterm acknowledges it.
@@ -176,6 +177,123 @@ private final class TerminalBridge: NSObject, WKScriptMessageHandler {
     }
 }
 
+// Use a native recognizer rather than WebKit's disabled text selection.
+@MainActor
+private final class TerminalSelectionGesture: NSObject, UIGestureRecognizerDelegate {
+    weak var session: AlpineSession?
+
+    func install(on view: WKWebView) {
+        let recognizer = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
+        recognizer.minimumPressDuration = 0.45
+        recognizer.allowableMovement = 8
+        recognizer.cancelsTouchesInView = true
+        recognizer.delegate = self
+        view.addGestureRecognizer(recognizer)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        // Never intercept UIKit's own selection handles or edit menu gestures.
+        var target = touch.view
+        while let current = target {
+            if current is TerminalSelectionView { return false }
+            target = current.superview
+        }
+        return true
+    }
+
+    @objc private func pressed(_ recognizer: UILongPressGestureRecognizer) {
+        guard recognizer.state == .ended, let view = recognizer.view else { return }
+        session?.requestSelection(at: recognizer.location(in: view))
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
+    }
+}
+
+// A temporary native text surface occupies the same terminal pane. UIKit
+// handles selection handles, the edit menu, hardware Copy, and the clipboard.
+@MainActor
+private final class TerminalSelectionView: UITextView, UIEditMenuInteractionDelegate, UIGestureRecognizerDelegate {
+    var finished: (() -> Void)?
+    private lazy var terminalEditMenu = UIEditMenuInteraction(delegate: self)
+
+    func prepare() {
+        isEditable = false
+        isSelectable = true
+        isScrollEnabled = true
+        backgroundColor = UIColor(red: 17/255, green: 19/255, blue: 25/255, alpha: 1)
+        textColor = UIColor(red: 224/255, green: 229/255, blue: 240/255, alpha: 1)
+        tintColor = .systemBlue
+        textContainerInset = .zero
+        textContainer.lineFragmentPadding = 0
+        textContainer.lineBreakMode = .byClipping
+        alwaysBounceVertical = false
+        showsVerticalScrollIndicator = false
+        accessibilityLabel = "Terminal text selection"
+        addInteraction(terminalEditMenu)
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+        tap.cancelsTouchesInView = false
+        tap.delegate = self
+        addGestureRecognizer(tap)
+    }
+
+    func selectWord(at offset: Int, menuPoint: CGPoint) {
+        let value = text as NSString
+        guard value.length > 0 else { return }
+        let index = min(max(0, offset), value.length - 1)
+        _ = becomeFirstResponder()
+        let position = self.position(from: beginningOfDocument, offset: index)
+        if let position, let word = tokenizer.rangeEnclosingPosition(position, with: .word,
+                inDirection: UITextDirection.storage(.forward)) {
+            selectedTextRange = word
+        } else {
+            selectedRange = value.rangeOfComposedCharacterSequence(at: index)
+        }
+        scrollRangeToVisible(selectedRange)
+        terminalEditMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: menuPoint))
+    }
+
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
+                             suggestedActions: [UIMenuElement]) -> UIMenu? {
+        let copy = UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+            self?.copy(nil)
+        }
+        return UIMenu(children: [copy])
+    }
+
+    override func copy(_ sender: Any?) {
+        let value = text as NSString
+        let range = selectedRange
+        guard range.location != NSNotFound, range.length > 0,
+              range.location <= value.length, range.length <= value.length - range.location else { return }
+        UIPasteboard.general.string = value.substring(with: range)
+        finished?()
+    }
+
+    override var keyCommands: [UIKeyCommand]? {
+        (super.keyCommands ?? []) + [UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [],
+                                                   action: #selector(cancelSelection))]
+    }
+
+    @objc private func cancelSelection() { finished?() }
+
+    @objc private func tapped(_ recognizer: UITapGestureRecognizer) {
+        // Let UIKit process the tap first. Tapping away from a selection
+        // returns to the live terminal without another toolbar button.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.selectedRange.length == 0 else { return }
+            self.finished?()
+        }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
+    }
+}
+
 @MainActor
 final class AlpineSession: ObservableObject {
     private let id = UUID()
@@ -183,6 +301,8 @@ final class AlpineSession: ObservableObject {
     private var started = false
     private var ready = false
     private var rendering = false
+    private let selectionGesture = TerminalSelectionGesture()
+    private var selectionView: TerminalSelectionView?
     private weak var workspace: Workspace?
     private var project: String?
     private var rows: Int32 = 24
@@ -201,6 +321,8 @@ final class AlpineSession: ObservableObject {
         view.scrollView.showsVerticalScrollIndicator = false
         view.scrollView.showsHorizontalScrollIndicator = false
         view.scrollView.bounces = false
+        selectionGesture.session = self
+        selectionGesture.install(on: view)
         if let url = Bundle.main.url(forResource: "terminal", withExtension: "html", subdirectory: "Alpine") {
             view.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
         }
@@ -239,11 +361,50 @@ final class AlpineSession: ObservableObject {
         await start(workspace: workspace, project: project)
     }
 
+    fileprivate func requestSelection(at point: CGPoint) {
+        guard ready, selectionView == nil, point.x.isFinite, point.y.isFinite else { return }
+        view.evaluateJavaScript("window.selectTerminalTextAt(\(point.x), \(point.y))", completionHandler: nil)
+    }
+
+    private func showSelection(_ body: [String: Any]) {
+        guard selectionView == nil, let text = body["text"] as? String, !text.isEmpty,
+              let offset = body["offset"] as? Int,
+              let x = body["x"] as? Double, let y = body["y"] as? Double,
+              let left = body["left"] as? Double, let top = body["top"] as? Double,
+              let width = body["width"] as? Double, let height = body["height"] as? Double,
+              let fontSize = body["fontSize"] as? Double,
+              [x, y, left, top, width, height, fontSize].allSatisfy({ $0.isFinite }),
+              width > 0, height > 0 else { return }
+        let frame = CGRect(x: left, y: top, width: width, height: height).intersection(view.bounds)
+        guard !frame.isNull, !frame.isEmpty else { return }
+        let selection = TerminalSelectionView(frame: frame, textContainer: nil)
+        selection.prepare()
+        let size = CGFloat(min(30, max(8, fontSize)))
+        selection.font = UIFont(name: "Menlo-Regular", size: size)
+            ?? UIFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        selection.text = text
+        selection.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        selection.finished = { [weak self] in self?.dismissSelection() }
+        selectionView = selection
+        view.addSubview(selection)
+        selection.layoutIfNeeded()
+        selection.selectWord(at: offset, menuPoint: CGPoint(x: x - left, y: y - top))
+    }
+
+    private func dismissSelection() {
+        guard let selection = selectionView else { return }
+        selectionView = nil
+        selection.resignFirstResponder()
+        selection.removeFromSuperview()
+    }
+
     fileprivate func receive(_ body: [String: Any]) {
+        if let selection = body["selectTerminal"] as? [String: Any] { showSelection(selection) }
         if body["ready"] != nil { ready = true; flush() }
         if body["drained"] != nil { rendering = false; flush() }
         if body["blur"] != nil { refreshProject() }
         if let text = body["input"] as? String, !text.isEmpty {
+            dismissSelection()
             shell.queue.async { [shell, id] in shell.write(Data(text.utf8), owner: id) }
         }
         if let r = body["rows"] as? Int32, let c = body["cols"] as? Int32, r > 0, c > 0 {
@@ -272,7 +433,10 @@ final class AlpineSession: ObservableObject {
         Task { await workspace.refreshAfterShell(project) }
     }
 
-    func close() { shell.close(id) }
+    func close() {
+        dismissSelection()
+        shell.close(id)
+    }
     deinit { shell.close(id) }
 }
 

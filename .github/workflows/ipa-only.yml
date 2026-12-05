@@ -11,6 +11,7 @@ on:
       - milestone-9-advanced-remote
       - milestone-10-release
       - milestone-11-ui-redesign
+      - alpine-terminal
     paths:
       - 'ios/**'
       - '.github/workflows/ipa-only.yml'
