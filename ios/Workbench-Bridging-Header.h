@@ -1,4 +1,3 @@
-#include "Git/WorkbenchGit.h"
 #include "Alpine/AcodeAlpine.h"
 
 // The guest uname field is 65 bytes. Simulator and device hostnames can be longer.

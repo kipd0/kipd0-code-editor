@@ -41,7 +41,6 @@ final class Workspace: ObservableObject {
     // the native editor can distinguish them from its own delegate callbacks.
     @Published var externalNames: [String: String] = [:]
     let previewChanges = PassthroughSubject<[String], Never>()
-    let workingTreeChanges = PassthroughSubject<Void, Never>()
     private struct JournalWrite {
         let id: UUID
         let task: Task<Void, Never>
@@ -241,7 +240,6 @@ final class Workspace: ObservableObject {
         }
         guard project == name else { return }
         try? await refreshOpenFiles()
-        workingTreeChanges.send(())
     }
 
     func refreshOpenFiles() async throws {
@@ -416,7 +414,6 @@ final class Workspace: ObservableObject {
             defer { writes[path] = nil; scheduleJournal(path) }
             await drainJournal(path)
             try await disk.save(buffer.text, path: path, baseline: buffer.baseline)
-            workingTreeChanges.send(())
             guard var current = buffers[path] else { return }
             objectWillChange.send()
             current.baseline = buffer.text
@@ -440,7 +437,6 @@ final class Workspace: ObservableObject {
             try await open(name)
         } else {
             tree[parent] = try await disk.entries(parent)
-            workingTreeChanges.send(())
             if !folder { try await load(path); previewChanges.send(path) }
         }
     }
@@ -450,7 +446,6 @@ final class Workspace: ObservableObject {
         try await disk.importDrop(staged, into: parent)
         guard project == parent.first else { return }
         tree[parent] = try await disk.entries(parent)
-        workingTreeChanges.send(())
     }
 
     func moveEntry(_ path: [String], into parent: [String]) async throws {
@@ -466,7 +461,6 @@ final class Workspace: ObservableObject {
         tree[oldParent] = try await disk.entries(oldParent)
         tree[parent] = try await disk.entries(parent)
         previewChanges.send(path)
-        workingTreeChanges.send(())
     }
 
     func copyEntry(_ path: [String], into parent: [String], duplicate: Bool = false) async throws {
@@ -474,7 +468,6 @@ final class Workspace: ObservableObject {
         try requireSaved(tabs.filter { $0.starts(with: path) })
         _ = try await disk.copyEntry(path, into: parent, duplicate: duplicate)
         tree[parent] = try await disk.entries(parent)
-        workingTreeChanges.send(())
     }
 
     func refreshTrash() async throws { trashItems = try await disk.trashEntries() }
@@ -486,7 +479,6 @@ final class Workspace: ObservableObject {
         else if project == path.first {
             let parent = Array(path.dropLast())
             if tree[parent] != nil { tree[parent] = try await disk.entries(parent) }
-            workingTreeChanges.send(())
         }
     }
 
@@ -517,7 +509,6 @@ final class Workspace: ObservableObject {
         } else {
             tree[parent] = try await disk.entries(parent)
             previewChanges.send(path)
-            workingTreeChanges.send(())
         }
     }
 }

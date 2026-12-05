@@ -94,16 +94,14 @@ private enum Naming {
 }
 
 private enum WorkbenchActivity: String, CaseIterable {
-    case explorer = "Explorer", search = "Search", git = "Source Control"
-    case development = "Development Tools", github = "GitHub", settings = "Settings"
+    case explorer = "Explorer", search = "Search"
+    case development = "Development Tools", settings = "Settings"
 
     var icon: String {
         switch self {
         case .explorer: return "doc.on.doc"
         case .search: return "magnifyingglass"
-        case .git: return "point.topleft.down.curvedto.point.bottomright.up"
         case .development: return "terminal"
-        case .github: return "chevron.left.forwardslash.chevron.right"
         case .settings: return "gearshape"
         }
     }
@@ -259,8 +257,6 @@ struct WorkbenchView: View {
     @State private var flushingDrafts = false
     @State private var versions: [URL] = []
     @State private var importing = false
-    @State private var gitSelection: GitSelection?
-    @State private var github = false
     private struct TerminalTab: Identifiable {
         let id = UUID()
         let number: Int
@@ -294,13 +290,6 @@ struct WorkbenchView: View {
     @ScaledMetric(relativeTo: .caption2) private var statusHeight: CGFloat = 26
     @AppStorage(WorkbenchLayout.navigatorWidthKey) private var explorerWidth = Double(WorkbenchLayout.defaultNavigatorWidth)
     @AppStorage("workbench.sidebar") private var sidebar = true
-    @State private var navigator: WorkbenchActivity = .explorer
-    @State private var gitInitialized: Bool?
-    @State private var gitBranch: String?
-    @State private var gitChanges: [GitEntry] = []
-    @State private var gitMarkers: [String: Int32] = [:]
-    @State private var gitRefresh = 0
-    @State private var gitError: String?
     @State private var cursor: Cursor?
     @State private var focusedEditor: [String]?
     @State private var editingSource: [String]?
@@ -370,14 +359,10 @@ struct WorkbenchView: View {
 
     private func toggleExplorer(wide: Bool, forceDrawer: Bool = false) {
         if forceDrawer {
-            navigator = .explorer
             compactExplorer.toggle()
             return
         }
-        if navigator != .explorer {
-            navigator = .explorer
-            if wide { sidebar = true } else { compactExplorer = true }
-        } else if previewPath != nil {
+        if previewPath != nil {
             previewFullscreen = false
             previewExplorer.toggle()
         } else if wide {
@@ -457,22 +442,13 @@ struct WorkbenchView: View {
             nextTerminalNumber = 2
             fileClipboard = nil
             closePreview()
-            navigator = .explorer
-            gitInitialized = nil
-            gitBranch = nil
-            gitChanges = []
-            gitMarkers = [:]
-            gitError = nil
             cursor = nil
             focusedEditor = nil
             editingSource = nil
             editorActions = [:]
         }
-        .task(id: model.project.map { "\($0)/\(gitRefresh)" }) { await refreshGit() }
-        .onReceive(model.workingTreeChanges) { gitRefresh += 1 }
         .onChange(of: phase) { phase in
             if phase == .active {
-                gitRefresh += 1
                 if model.project != nil && !model.busy {
                     model.run {
                         try await model.refreshOpenFiles()
@@ -496,8 +472,6 @@ struct WorkbenchView: View {
             editingSource = nil
         }
         .onChange(of: model.tabs) { tabs in editorActions = editorActions.filter { tabs.contains($0.key) } }
-        .sheet(isPresented: $github) { GitHubDashboard(workspace: model) }
-        .sheet(item: $gitSelection) { GitPanel(workspace: model, selection: $0) }
         .sheet(isPresented: $showTrash) { trashPanel }
         .sheet(isPresented: $settings) {
             Preferences(workspace: model)
@@ -641,8 +615,6 @@ struct WorkbenchView: View {
             Button("Project Search") { beginSearch("Project Search") }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
             if !wide {
-                Button("Source Control") { showSourceControl(wide: false) }
-                Button("GitHub") { github = true }
                 Button("Settings") { settings = true }
             }
             Button("Enter Zen Mode") { zenMode = true }
@@ -670,28 +642,18 @@ struct WorkbenchView: View {
                   model.file?.last.flatMap { PreviewKind(filename: $0) } == nil)
     }
 
-    private func showSourceControl(wide: Bool) {
-        navigator = .git
-        if previewPath != nil { previewExplorer = true }
-        else if wide { sidebar = true }
-        else { compactExplorer = true }
-        gitRefresh += 1
-    }
-
     private func activityRail(wide: Bool, navigatorDrawer: Bool, dockOpen: Bool) -> some View {
         VStack(spacing: 0) {
             ForEach(WorkbenchActivity.allCases, id: \.self) { activity in
                 let navigatorVisible = navigatorDrawer ? compactExplorer : (previewPath == nil ? sidebar : previewExplorer)
-                let selected = (navigator == activity && navigatorVisible) ||
+                let selected = (activity == .explorer && navigatorVisible) ||
                     (dockOpen && activity == .development)
                 Button {
                     switch activity {
                     case .explorer: toggleExplorer(wide: wide, forceDrawer: navigatorDrawer)
                     case .search: beginSearch("Project Search")
-                    case .git: showSourceControl(wide: wide && !navigatorDrawer)
                     case .development:
                         if dockOpen { hideDock() } else { revealDock() }
-                    case .github: github = true
                     case .settings: settings = true
                     }
                 } label: {
@@ -773,7 +735,7 @@ struct WorkbenchView: View {
                         .frame(width: WorkbenchLayout.railWidth)
                         .background(palette.activity)
                     if inline {
-                        navigatorContent(project)
+                        explorer(project)
                             .disabled(model.busy)
                             .frame(width: navigatorWidth)
                             .overlay(alignment: .trailing) { explorerDivider(width: width) }
@@ -822,7 +784,7 @@ struct WorkbenchView: View {
                         if drawer {
                             palette.editor.opacity(0.58).onTapGesture { compactExplorer = false; previewExplorer = false }
                                 .accessibilityHidden(true)
-                            navigatorContent(project)
+                            explorer(project)
                                 .disabled(model.busy)
                                 .frame(width: wide ? min(width * 0.42, 330) : width)
                                 .overlay(alignment: .trailing) {
@@ -1013,90 +975,10 @@ struct WorkbenchView: View {
             }
     }
 
-    private func navigatorContent(_ project: String) -> some View {
-        Group {
-            if navigator == .git { sourceControl(project) } else { explorer(project) }
-        }
-        .background(palette.explorer)
-    }
-
-    private func sourceControl(_ project: String) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("SOURCE CONTROL").font(.caption.weight(.semibold)).tracking(1)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                chromeIcon("Refresh Git status", "arrow.clockwise") { gitRefresh += 1 }
-            }.padding(.leading, 12)
-            divider
-            if model.externalNames[project] != nil {
-                Text("Git requires a local project.").padding(12)
-            } else {
-                if let gitError { Text(gitError).padding(12) }
-                else if let gitInitialized, gitChanges.isEmpty {
-                    Text(gitInitialized ? "Working tree clean" : "No Git repository").font(.caption).padding(12)
-                }
-                if let gitBranch {
-                    Label(gitBranch, systemImage: WorkbenchActivity.git.icon).padding(12)
-                }
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(gitChanges) { change in
-                            HStack {
-                                Text(change.path).lineLimit(2).truncationMode(.middle)
-                                Spacer(minLength: 0)
-                                Text(gitMarker(change.flags)).foregroundStyle(palette.warning)
-                            }.font(.caption).padding(.vertical, 7)
-                        }
-                    }.padding(.horizontal, 12)
-                }
-                Button("Manage Repository…") {
-                    // The existing Git manager can check out branches only after the editor closes.
-                    leaving(model.tabs) {
-                        try await model.close()
-                        selection = nil
-                        gitSelection = GitSelection(project: project)
-                    }
-                }.frame(minHeight: 44).padding(.horizontal, 12)
-            }
-            Spacer(minLength: 0)
-        }
-        .foregroundStyle(palette.secondary)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-
-    private func refreshGit() async {
-        guard let project = model.project, model.externalNames[project] == nil else { return }
-        do {
-            try await Task.sleep(nanoseconds: 300_000_000)
-            let root = try await model.projectURL(project)
-            try Task.checkCancellation()
-            let snapshot = try await GitService.shared.snapshot(root)
-            try Task.checkCancellation()
-            guard model.project == project else { return }
-            gitInitialized = snapshot.initialized
-            gitBranch = snapshot.branches.first { $0.flags == 1 }?.path
-            gitChanges = snapshot.changes
-            gitMarkers = Dictionary(snapshot.changes.map { ($0.path, $0.flags) }, uniquingKeysWith: { $0 | $1 })
-            gitError = nil
-        } catch is CancellationError {
-        } catch {
-            guard !Task.isCancelled, model.project == project else { return }
-            gitBranch = nil
-            gitChanges = []
-            gitMarkers = [:]
-            gitInitialized = nil
-            gitError = "Git status is unavailable."
-        }
-    }
-
     private var statusBar: some View {
         GeometryReader { geometry in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 14) {
-                    if let gitBranch {
-                        Label(gitBranch, systemImage: WorkbenchActivity.git.icon).lineLimit(1)
-                    }
                     Spacer(minLength: 0)
                     if let file = model.file, let buffer = model.buffers[file] {
                         if let cursor, cursor.path == file, !buffer.large {
@@ -1154,8 +1036,6 @@ struct WorkbenchView: View {
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 184), spacing: 8)], alignment: .leading, spacing: 8) {
                     libraryAction("Open External Folder…", symbol: "folder") { importing = true }
-                    libraryAction("Clone Git Repository…", symbol: "arrow.down.to.line") { gitSelection = GitSelection(project: nil) }
-                    libraryAction("GitHub…", symbol: "network") { github = true }
                     libraryAction("Trash", symbol: "trash") { showTrash = true }
                 }
             }
@@ -1203,7 +1083,6 @@ struct WorkbenchView: View {
                             get: { managedProject?.id == entry.id },
                             set: { if !$0 && managedProject?.id == entry.id { managedProject = nil } }
                         )) {
-                            Button("Git Repository") { gitSelection = GitSelection(project: entry.name) }
                             management(entry)
                             Button("Cancel", role: .cancel) {}
                         }
@@ -1409,12 +1288,6 @@ struct WorkbenchView: View {
         }
     }
 
-    private func gitMarker(_ flags: Int32) -> String {
-        if flags & 4 != 0 { return "!" }
-        if flags & 1 != 0 && flags & 2 != 0 { return "S+M" }
-        return flags & 1 != 0 ? "S" : "M"
-    }
-
     private func language(_ filename: String) -> (name: String, icon: String, tint: Color) {
         switch (filename as NSString).pathExtension.lowercased() {
         case "rs": return ("Rust", "diamond.fill", palette.warning)
@@ -1538,7 +1411,6 @@ struct WorkbenchView: View {
                 LazyVStack(spacing: 0) {
                     ForEach(model.visibleEntries) { entry in
                         let highlighted = (selected?.path ?? previewPath ?? model.file) == entry.path
-                        let marker = gitMarkers[entry.path.dropFirst().joined(separator: "/")]
                         let kind = language(entry.name)
                         let row = Button {
                             if entry.folder {
@@ -1569,9 +1441,6 @@ struct WorkbenchView: View {
                                     .frame(width: 15)
                                 Text(entry.name).font(.subheadline).lineLimit(1)
                                 Spacer(minLength: 0)
-                                if let marker {
-                                    Text(gitMarker(marker)).font(.caption2.monospaced()).foregroundStyle(palette.warning)
-                                }
                             }
                             .padding(.leading, CGFloat(min(5, entry.path.count - 2)) * 10)
                             .padding(.horizontal, 8)
@@ -1581,8 +1450,7 @@ struct WorkbenchView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(entry.name)
-                        .accessibilityValue(entry.folder ? (model.tree[entry.path] == nil ? "Collapsed folder" : "Expanded folder") :
-                            marker.map { "Git status " + gitMarker($0) } ?? "")
+                        .accessibilityValue(entry.folder ? (model.tree[entry.path] == nil ? "Collapsed folder" : "Expanded folder") : "")
                         .accessibilityAddTraits(highlighted ? .isSelected : [])
                         .contextMenu { management(entry) }
                         .onDrag { ExplorerDropItem.provider(for: entry.path) }

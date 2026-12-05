@@ -13,8 +13,6 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
-      - name: Test GitHub authorization, dispatch contracts and download isolation
-        run: ios/GitHubTests/test.sh
       - name: Test the preview console
         run: node ios/PreviewTests/console.cjs
       - name: Test terminal extra keys and selection
@@ -31,13 +29,6 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Alpine build tools
         run: brew install meson ninja llvm lld
-      - name: Prepare pinned libgit2 for macOS, simulator and device
-        run: scripts/prepare-git.sh macosx iphonesimulator iphoneos
-      - name: Test Git against a disposable bare remote
-        run: |
-          cc -DWG_DISPOSABLE_REMOTE -I.git-build/macosx/include Git/WorkbenchGit.c GitTests/driver.c \
-            .git-build/macosx/lib/libgit2.a -lz -framework Security -framework CoreFoundation -o "$RUNNER_TEMP/git-tests"
-          GitTests/test.sh "$RUNNER_TEMP/git-tests"
       - name: Test file storage
         run: |
           xcrun swiftc Workbench/FileSystem/ProjectDisk.swift Preview/PreviewResource.swift StorageTests.swift -o "$RUNNER_TEMP/storage-tests"
@@ -50,8 +41,6 @@ jobs:
         run: |
           xcrun swiftc -warnings-as-errors Workbench/Settings/WorkbenchTheme.swift WorkbenchTests.swift -o "$RUNNER_TEMP/workbench-tests"
           "$RUNNER_TEMP/workbench-tests"
-      - name: Test GitHub transport on macOS
-        run: GitHubTests/test.sh
       - name: Test preview resource isolation
         run: |
           xcrun swiftc Preview/PreviewResource.swift PreviewTests/Resources.swift -o "$RUNNER_TEMP/preview-tests"
